@@ -1,0 +1,1566 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ATELIER X · 智能实时虚拟试衣镜</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Google Fonts: Inter & Noto Sans SC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600&family=Noto+Sans+SC:wght@300;400;500;600&display=swap" rel="stylesheet">
+
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Inter', 'Noto Sans SC', 'sans-serif'],
+          },
+          colors: {
+            obsidian: '#09090B',
+            charcoal: '#121318',
+            surface: '#191B22',
+            alabaster: '#F4F2EE',
+            champagne: '#D4AF37',
+            champagneLight: '#E8CC75',
+            liveRed: '#EF4444',
+            emeraldOk: '#22C55E',
+          }
+        }
+      }
+    };
+  </script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+
+    /* 严格锁定视口尺寸，彻底杜绝高度塌陷与滚动溢出 */
+    html, body {
+      height: 100vh;
+      width: 100vw;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background-color: #09090B;
+      color: #F4F2EE;
+    }
+
+    /* 极细自定义滚动条 */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.14);
+      border-radius: 9999px;
+    }
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(212, 175, 55, 0.55);
+    }
+
+    /* 高定毛玻璃面板 */
+    .glass-panel {
+      background: rgba(18, 19, 24, 0.76);
+      backdrop-filter: blur(20px);
+      -webkit-backdrop-filter: blur(20px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .hairline {
+      border-color: rgba(255, 255, 255, 0.08);
+    }
+
+    /* 强力约束 SDK 注入的视频容器与原生视频，彻底修复“只看到顶部一点”的裁切/塌陷问题 */
+    #xmax-video-container {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    #xmax-video-container > div,
+    #xmax-video-container video,
+    #xmax-video-container canvas {
+      position: absolute !important;
+      inset: 0 !important;
+      width: 100% !important;
+      height: 100% !important;
+      max-width: 100% !important;
+      max-height: 100% !important;
+      object-position: center center !important;
+    }
+
+    /* 完整显示 (默认，绝不裁掉人物) vs 铺满屏幕 */
+    #xmax-video-container.fit-contain video,
+    #xmax-video-container.fit-contain canvas {
+      object-fit: contain !important;
+    }
+    #xmax-video-container.fit-cover video,
+    #xmax-video-container.fit-cover canvas {
+      object-fit: cover !important;
+    }
+
+    /* 水平镜像翻转 */
+    #xmax-video-container.is-mirrored video,
+    #xmax-video-container.is-mirrored canvas {
+      transform: scaleX(-1) !important;
+    }
+
+    /* 拖拽高亮 */
+    .drop-active {
+      border-color: #D4AF37 !important;
+      background: rgba(212, 175, 55, 0.08) !important;
+    }
+
+    /* LIVE 呼吸灯 */
+    @keyframes livePulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.35; transform: scale(0.85); }
+    }
+    .animate-live-pulse {
+      animation: livePulse 1.5s infinite ease-in-out;
+    }
+
+    /* 纯净演示模式 */
+    body.demo-mode .hide-in-demo {
+      display: none !important;
+    }
+    body.demo-mode #demoWardrobeBar {
+      display: flex !important;
+    }
+  </style>
+</head>
+<body class="font-sans antialiased selection:bg-champagne/30 selection:text-alabaster">
+
+  <!-- 全局轻提示容器 (支持一键复制报错信息，替代 alert/confirm) -->
+  <div id="toastContainer" class="fixed top-16 left-1/2 -translate-x-1/2 z-[120] flex flex-col gap-2 w-[92%] max-w-lg pointer-events-none"></div>
+
+  <!-- 主全屏弹性容器 -->
+  <div class="flex flex-col h-screen w-screen overflow-hidden bg-obsidian">
+
+    <!-- ==================== 顶部品牌与状态栏 ==================== -->
+    <header class="h-14 px-4 sm:px-5 border-b hairline bg-charcoal/90 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 z-30">
+      <!-- 左侧：可编辑自定义项目标题 + 状态胶囊 -->
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="group flex items-center gap-2.5 min-w-0">
+          <span class="w-2.5 h-2.5 rounded-full bg-champagne shadow-[0_0_10px_#D4AF37] shrink-0"></span>
+          <h1 id="projectTitle" contenteditable="true" spellcheck="false" title="点击可直接修改为您的专属项目名称" class="text-xs sm:text-sm font-medium tracking-wider text-alabaster outline-none focus:text-champagneLight cursor-text truncate">
+            ATELIER X · 智能实时虚拟试衣镜
+          </h1>
+          <svg class="w-3.5 h-3.5 text-alabaster/30 group-hover:text-champagneLight transition shrink-0 hidden sm:block" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.863 4.487zm0 0L19.5 7.125" />
+          </svg>
+        </div>
+
+        <!-- 实时状态胶囊 -->
+        <div id="statusPill" class="px-3 py-1 rounded-full bg-white/[0.04] border hairline flex items-center gap-2 text-[11px] shrink-0">
+          <span id="statusDot" class="w-2 h-2 rounded-full bg-alabaster/35"></span>
+          <span id="statusText" class="text-alabaster/80 font-medium">待机</span>
+        </div>
+
+        <!-- 计费时长与预估费用 (纯净演示模式下自动隐藏) -->
+        <div id="billingPill" class="hidden sm:flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.03] border hairline text-[11px] hide-in-demo shrink-0">
+          <span id="liveTimer" class="font-mono text-champagneLight font-medium">00:00</span>
+          <span class="text-white/15">|</span>
+          <span id="liveCost" class="font-mono text-alabaster/70">¥0.00</span>
+        </div>
+      </div>
+
+      <!-- 右侧：SDK 状态 + 纯净演示模式 + 全屏 -->
+      <div class="flex items-center gap-2 shrink-0">
+        <!-- SDK 就绪徽章 -->
+        <div id="sdkBadge" class="hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-300 text-[11px] font-medium hide-in-demo">
+          <span class="w-1.5 h-1.5 rounded-full bg-current"></span>
+          <span id="sdkBadgeText">SDK 加载中...</span>
+        </div>
+
+        <!-- 纯净演示模式开关 (快捷键 H) -->
+        <button id="demoModeBtn" class="px-3 py-1.5 rounded-full border hairline bg-white/[0.04] hover:border-champagne/50 text-xs text-alabaster/85 hover:text-champagneLight transition flex items-center gap-1.5" title="隐藏配置与计费，适合现场大屏演示 (快捷键 H)">
+          <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+            <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          </svg>
+          <span id="demoModeLabel" class="hidden sm:inline">纯净演示模式</span>
+        </button>
+
+        <!-- 全屏按钮 -->
+        <button id="fullscreenBtn" class="p-2 rounded-full border hairline bg-white/[0.04] hover:border-champagne/50 text-alabaster/80 hover:text-champagneLight transition" title="全屏演示">
+          <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 3.75v4.5m0-4.5h4.5m-4.5 0L9 9M3.75 20.25v-4.5m0 4.5h4.5m-4.5 0L9 15M20.25 3.75h-4.5m4.5 0v4.5m0-4.5L15 9m5.25 11.25h-4.5m4.5 0v-4.5m0 4.5L15 15" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================== 中间主体工作区 ==================== -->
+    <div class="flex flex-1 min-h-0 overflow-hidden flex-col lg:flex-row">
+
+      <!-- 左侧：主试衣镜舞台 (#stage-wrapper) -->
+      <main id="stage-wrapper" class="stage-main relative flex-1 min-w-0 min-h-0 h-full overflow-hidden bg-obsidian flex items-center justify-center select-none">
+
+        <!-- SDK 与原生视频统一挂载容器 (#xmax-video-container) -->
+        <div id="xmax-video-container" class="fit-contain is-mirrored">
+          <!-- 本地免费预览兜底 video (当尚未创建 DualVideoView 时使用) -->
+          <video id="localFallbackVideo" class="hidden" playsinline muted autoplay></video>
+          <!-- 远端流兜底 video (当 SDK 未提供 DualVideoView 时使用) -->
+          <video id="remoteFallbackVideo" class="hidden" playsinline muted autoplay></video>
+        </div>
+
+        <!-- 原画画中画 (PiP) 对比窗口 -->
+        <div id="pipContainer" class="hidden absolute top-4 right-4 z-20 w-36 sm:w-44 aspect-video rounded-xl overflow-hidden border border-champagne/40 bg-obsidian/90 shadow-2xl">
+          <video id="pipVideo" class="w-full h-full object-cover" playsinline muted autoplay></video>
+          <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[9px] text-alabaster/90 font-medium">原始画面</span>
+        </div>
+
+        <!-- 非安全上下文 (file://) 一键引导条 -->
+        <div id="insecureBanner" class="hidden absolute top-4 left-1/2 -translate-x-1/2 z-40 w-[92%] max-w-xl glass-panel border-amber-500/40 bg-amber-950/85 px-4 py-3 rounded-2xl shadow-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div class="flex items-start gap-2.5">
+            <span class="w-2 h-2 rounded-full bg-amber-400 mt-1.5 shrink-0"></span>
+            <div class="text-xs text-amber-100 leading-relaxed">
+              <p class="font-semibold">检测到当前通过本地文件 (file://) 打开，浏览器已禁用摄像头</p>
+              <p class="text-[11px] text-amber-200/80 mt-0.5">请下载下方启动脚本放到本网页同一文件夹内双击运行，自动通过 localhost 打开即可正常调用摄像头。</p>
+            </div>
+          </div>
+          <button id="bannerDownloadBatBtn" type="button" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-obsidian font-semibold text-xs whitespace-nowrap transition shrink-0 shadow">
+            一键下载：本地启动试衣镜.bat
+          </button>
+        </div>
+
+        <!-- 舞台边缘柔光暗角 -->
+        <div class="pointer-events-none absolute inset-0 shadow-[inset_0_0_100px_rgba(0,0,0,0.6)] z-10"></div>
+
+        <!-- 未开启摄像头时的优雅占位提示 -->
+        <div id="idlePlaceholder" class="relative z-20 flex flex-col items-center justify-center text-center px-6 max-w-md transition-opacity duration-300">
+          <div class="w-16 h-16 rounded-full border border-champagne/40 bg-champagne/5 flex items-center justify-center mb-5 shadow-[0_0_48px_rgba(212,175,55,0.16)]">
+            <svg class="w-7 h-7 text-champagneLight" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z" />
+            </svg>
+          </div>
+          <h2 class="text-xl font-light tracking-wider text-alabaster mb-2">Xmax X2.1 实时虚拟试衣镜</h2>
+          <p class="text-xs text-alabaster/55 leading-relaxed mb-6">
+            默认采用「完整显示」模式，绝不裁切人物画面。请先开启免费摄像头预览调好站位，再在右侧上传或选择服装启动实时换装。
+          </p>
+          <button id="bigPreviewBtn" class="px-6 py-3 rounded-full bg-gradient-to-r from-champagne to-champagneLight text-obsidian font-semibold text-xs sm:text-sm tracking-wide hover:brightness-110 transition shadow-[0_0_24px_rgba(212,175,55,0.3)] flex items-center gap-2">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z" />
+            </svg>
+            <span>开启摄像头预览（免费）</span>
+          </button>
+        </div>
+
+        <!-- 连接 / 上传过渡遮罩 -->
+        <div id="loadingOverlay" class="hidden absolute inset-0 z-30 bg-obsidian/70 backdrop-blur-md flex flex-col items-center justify-center text-center px-6">
+          <div class="w-11 h-11 rounded-full border-2 border-champagne/25 border-t-champagneLight animate-spin mb-4"></div>
+          <p id="loadingTitle" class="text-sm sm:text-base font-medium text-alabaster tracking-wide">正在连接 Xmax X2.1 实时渲染引擎...</p>
+          <p id="loadingSubtitle" class="text-xs text-alabaster/60 mt-1.5">正在同步参考服装并建立低延迟视频流</p>
+        </div>
+
+        <!-- 纯净演示模式下的极简悬浮服装切换条 -->
+        <div id="demoWardrobeBar" class="hidden absolute bottom-24 left-1/2 -translate-x-1/2 z-30 glass-panel px-3 py-2 rounded-2xl items-center gap-2 max-w-[90%] overflow-x-auto shadow-2xl">
+          <!-- 动态填充缩略图 -->
+        </div>
+
+        <!-- 底部悬浮控制条 -->
+        <div class="absolute bottom-5 left-1/2 -translate-x-1/2 z-30 flex items-center gap-1.5 sm:gap-2 glass-panel px-3 py-2 rounded-full shadow-2xl max-w-[96%]">
+          <!-- 开启/关闭摄像头 -->
+          <button id="cameraToggleBtn" class="px-3.5 py-2 rounded-full border hairline bg-white/[0.04] hover:bg-white/[0.1] text-alabaster/90 text-xs font-medium transition whitespace-nowrap flex items-center gap-1.5" title="免费本地预览，不消耗额度">
+            <svg class="w-3.5 h-3.5 text-champagneLight" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 10.5l4.72-4.72a.75.75 0 011.28.53v11.38a.75.75 0 01-1.28.53l-4.72-4.72M4.5 18.75h9a2.25 2.25 0 002.25-2.25v-9a2.25 2.25 0 00-2.25-2.25h-9A2.25 2.25 0 002.25 7.5v9a2.25 2.25 0 002.25 2.25z" />
+            </svg>
+            <span id="cameraToggleText">开启摄像头</span>
+          </button>
+
+          <!-- 主按钮：开始实时试穿 / 停止生成 -->
+          <button id="primaryLiveBtn" class="px-5 py-2 rounded-full bg-gradient-to-r from-champagne to-champagneLight hover:brightness-110 text-obsidian font-semibold text-xs sm:text-sm tracking-wide transition flex items-center gap-2 shadow-[0_0_22px_rgba(212,175,55,0.3)] whitespace-nowrap">
+            <span id="primaryBtnDot" class="w-2 h-2 rounded-full bg-obsidian"></span>
+            <span id="primaryBtnText">开始实时试穿</span>
+          </button>
+
+          <div class="w-px h-5 bg-white/15 hidden sm:block"></div>
+
+          <!-- 醒目一键切换：完整显示 / 铺满屏幕 -->
+          <button id="fitModeBtn" class="px-3 py-2 rounded-full border border-champagne/40 bg-champagne/10 hover:bg-champagne/20 text-champagneLight text-xs font-medium transition whitespace-nowrap flex items-center gap-1.5" title="切换画面完整显示或铺满屏幕">
+            <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25" />
+            </svg>
+            <span id="fitModeText">完整显示</span>
+          </button>
+
+          <!-- 镜像翻转 -->
+          <button id="mirrorBtn" class="p-2 rounded-full hover:bg-white/10 text-champagneLight transition" title="开启/关闭水平镜像">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" />
+            </svg>
+          </button>
+
+          <!-- 原画画中画对比 -->
+          <button id="pipBtn" class="p-2 rounded-full hover:bg-white/10 text-alabaster/65 hover:text-champagneLight transition" title="开启/关闭原画画中画对比">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h12A2.25 2.25 0 0120.25 6v12A2.25 2.25 0 0118 20.25H6A2.25 2.25 0 013.75 18V6zm9.75 7.5h4.5v3.75h-4.5V13.5z" />
+            </svg>
+          </button>
+
+          <!-- 拍照保存 PNG -->
+          <button id="snapshotBtn" class="p-2 rounded-full hover:bg-white/10 text-alabaster/80 hover:text-champagneLight transition" title="拍照保存高清 PNG">
+            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+              <path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+              <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0z" />
+            </svg>
+          </button>
+        </div>
+      </main>
+
+      <!-- 右侧：固定宽度 360px 服装库与引擎配置侧边栏 (纯净模式下隐藏) -->
+      <aside id="rightSidebar" class="w-full lg:w-[360px] h-[42vh] lg:h-full bg-charcoal border-t lg:border-t-0 lg:border-l hairline flex flex-col shrink-0 overflow-hidden hide-in-demo">
+
+        <!-- 侧边栏独立滚动区域 -->
+        <div class="flex-1 overflow-y-auto p-4 flex flex-col gap-4">
+
+          <!-- 1. 自定义服装上传区 -->
+          <section class="flex flex-col gap-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <h2 class="text-sm font-semibold text-alabaster">自定义服装库</h2>
+                <p class="text-[11px] text-alabaster/45">生成中点击卡片，200ms 无断连热换装</p>
+              </div>
+              <span id="garmentCountBadge" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-white/[0.05] border hairline text-champagneLight">0 件</span>
+            </div>
+
+            <!-- 拖拽/点击批量上传 -->
+            <div id="uploadDropZone" class="rounded-2xl border border-dashed border-white/20 hover:border-champagne/60 bg-white/[0.02] hover:bg-white/[0.04] p-3.5 text-center cursor-pointer transition flex flex-col items-center justify-center gap-1">
+              <input id="garmentFileInput" type="file" accept="image/jpeg,image/png,image/webp" multiple class="hidden" />
+              <div class="w-8 h-8 rounded-full bg-champagne/10 flex items-center justify-center text-champagneLight mb-0.5">
+                <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                </svg>
+              </div>
+              <p class="text-xs font-medium text-alabaster">点击或拖拽上传本地服装图</p>
+              <p class="text-[10px] text-alabaster/45">支持任意平铺图或模特图 (JPG/PNG/WebP)</p>
+            </div>
+
+            <!-- 服装卡片 2 列网格 -->
+            <div id="wardrobeGrid" class="grid grid-cols-2 gap-2.5">
+              <!-- 动态渲染 -->
+            </div>
+          </section>
+
+          <!-- 2. Xmax X2.1 引擎配置折叠面板 -->
+          <details id="configPanel" open class="rounded-2xl border hairline bg-surface/60 overflow-hidden">
+            <summary class="px-4 py-3 text-xs font-semibold text-alabaster cursor-pointer select-none flex items-center justify-between hover:bg-white/[0.03] transition">
+              <div class="flex items-center gap-2">
+                <svg class="w-4 h-4 text-champagneLight" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M10.343 3.94c.09-.542.56-.94 1.11-.94h1.093c.55 0 1.02.398 1.11.94l.149.894c.07.424.384.764.78.93.398.164.855.142 1.205-.108l.737-.527a1.125 1.125 0 011.45.12l.773.774c.39.389.44 1.002.12 1.45l-.527.737c-.25.35-.272.806-.107 1.204.165.397.505.71.93.78l.893.15c.543.09.94.56.94 1.109v1.094c0 .55-.397 1.02-.94 1.11l-.893.149c-.425.07-.765.383-.93.78-.165.398-.143.854.107 1.204l.527.738c.32.447.269 1.06-.12 1.45l-.774.773a1.125 1.125 0 01-1.449.12l-.738-.527c-.35-.25-.806-.272-1.203-.107-.397.165-.71.505-.781.929l-.149.894c-.09.542-.56.94-1.11.94h-1.094c-.55 0-1.019-.398-1.11-.94l-.148-.894c-.071-.424-.384-.764-.781-.93-.398-.164-.854-.142-1.204.108l-.738.527c-.447.32-1.06.269-1.45-.12l-.773-.774a1.125 1.125 0 01-.12-1.45l.527-.737c.25-.35.273-.806.108-1.204-.165-.397-.505-.71-.93-.78l-.894-.15c-.542-.09-.94-.56-.94-1.109v-1.094c0-.55.398-1.02.94-1.11l.894-.149c.424-.07.765-.383.93-.78.165-.398.143-.854-.108-1.204l-.526-.738a1.125 1.125 0 01.12-1.45l.773-.773a1.125 1.125 0 011.45-.12l.737.527c.35.25.807.272 1.204.107.397-.165.71-.505.78-.929l.15-.894z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+                <span>Xmax X2.1 引擎配置</span>
+              </div>
+              <span id="configStatusBadge" class="text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300">未填 Key</span>
+            </summary>
+
+            <div class="px-4 pb-4 pt-1 flex flex-col gap-3 text-xs border-t hairline">
+              <!-- API Key -->
+              <div class="flex flex-col gap-1 mt-2">
+                <div class="flex items-center justify-between">
+                  <label for="apiKeyInput" class="text-alabaster/80 font-medium">Xmax API Key</label>
+                  <a href="https://platform.xmaxai.com/" target="_blank" rel="noopener noreferrer" class="text-[10px] text-champagneLight hover:underline">获取 Key ↗</a>
+                </div>
+                <div class="relative">
+                  <input id="apiKeyInput" type="password" placeholder="输入 API Key (自动保存)" class="w-full bg-obsidian border hairline rounded-xl pl-3 pr-9 py-2 text-xs text-alabaster placeholder-alabaster/30 focus:outline-none focus:border-champagne" />
+                  <button id="toggleKeyVisBtn" type="button" class="absolute right-2.5 top-1/2 -translate-y-1/2 text-alabaster/45 hover:text-alabaster transition" title="显示/隐藏">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+                      <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- 服务区域 & 模型 -->
+              <div class="grid grid-cols-2 gap-2">
+                <div class="flex flex-col gap-1">
+                  <label for="envSelect" class="text-[11px] text-alabaster/70">服务区域</label>
+                  <select id="envSelect" class="w-full bg-obsidian border hairline rounded-xl px-2.5 py-2 text-[11px] text-alabaster focus:outline-none focus:border-champagne">
+                    <option value="china">中国大陆 (¥0.0056/秒)</option>
+                    <option value="global">海外全球 ($0.0016/秒)</option>
+                  </select>
+                </div>
+                <div class="flex flex-col gap-1">
+                  <label for="modelSelect" class="text-[11px] text-alabaster/70">渲染模型</label>
+                  <select id="modelSelect" class="w-full bg-obsidian border hairline rounded-xl px-2.5 py-2 text-[11px] text-alabaster focus:outline-none focus:border-champagne">
+                    <option value="x2_1">X2.1 (推荐)</option>
+                    <option value="x2_0">X2.0 (标准)</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- 采集画幅预设 & 人脸保持 -->
+              <div class="grid grid-cols-2 gap-2 items-end">
+                <div class="flex flex-col gap-1">
+                  <label for="presetSelect" class="text-[11px] text-alabaster/70">采集画幅预设</label>
+                  <select id="presetSelect" class="w-full bg-obsidian border hairline rounded-xl px-2.5 py-2 text-[11px] text-alabaster focus:outline-none focus:border-champagne">
+                    <option value="resolution1920x1080">16:9 横屏 (1920×1080)</option>
+                    <option value="resolution1080x1920">9:16 竖屏 (1080×1920)</option>
+                    <option value="resolution1408x1408">1:1 方形 (1408×1408)</option>
+                  </select>
+                </div>
+                <label class="flex items-center justify-between bg-obsidian border hairline rounded-xl px-2.5 py-2 cursor-pointer select-none">
+                  <span class="text-[11px] text-alabaster/80">人脸保持</span>
+                  <input id="faceRestorationToggle" type="checkbox" checked class="accent-[#D4AF37] w-3.5 h-3.5 cursor-pointer" />
+                </label>
+              </div>
+
+              <!-- 一键下载本地启动脚本 -->
+              <button id="configDownloadBatBtn" type="button" class="w-full py-2 px-3 rounded-xl border border-champagne/35 bg-champagne/10 hover:bg-champagne/20 text-champagneLight text-[11px] font-medium transition flex items-center justify-center gap-1.5">
+                <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75V16.5M16.5 12L12 16.5m0 0L7.5 12m4.5 4.5V3" />
+                </svg>
+                <span>一键下载：本地启动试衣镜.bat (防 file:// 限制)</span>
+              </button>
+
+              <!-- SDK 重试按钮 -->
+              <div class="flex items-center justify-between pt-1">
+                <span id="sdkSourceText" class="text-[10px] text-alabaster/45 truncate max-w-[200px]">正在加载 SDK...</span>
+                <button id="reloadSdkBtn" type="button" class="text-[11px] text-champagneLight hover:underline shrink-0">重试加载 SDK</button>
+              </div>
+            </div>
+          </details>
+
+          <!-- 3. 实时运行诊断日志 -->
+          <details id="logPanel" class="rounded-2xl border hairline bg-obsidian/70 overflow-hidden">
+            <summary class="px-4 py-2.5 text-[11px] text-alabaster/70 hover:text-champagneLight cursor-pointer select-none flex items-center justify-between">
+              <span>实时运行诊断日志</span>
+              <div class="flex items-center gap-2">
+                <span id="logCountBadge" class="font-mono text-[10px] text-alabaster/40">0 条</span>
+                <button id="copyLogsBtn" type="button" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-alabaster/80 transition">复制日志</button>
+              </div>
+            </summary>
+            <div id="logConsole" class="px-3.5 pb-3 max-h-40 overflow-y-auto font-mono text-[10px] leading-relaxed space-y-1 text-alabaster/65 border-t hairline pt-2"></div>
+          </details>
+
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- ==================== 核心逻辑 (Zero-Build Browser ESM) ==================== -->
+  <script type="module">
+    /**
+     * ATELIER X · Xmax X2.1 实时 AI 虚拟试衣镜
+     * 修复 1：严格传参 realtime.createLocalCameraStream({ preset, position, useMicrophone: false })
+     * 修复 2：启动前彻底释放本地预览流防 Windows 摄像头冲突 + 精准报错码识别 + 一键下载本地启动 .bat
+     */
+
+    const DEFAULT_PROMPT = '视频中人物衣服替换成参考图中衣服';
+
+    // ==================== 1. 预置 3 套高定示例服装 ====================
+    const PRESET_GARMENTS = [
+      {
+        id: 'preset-1',
+        name: '极简米白羊绒大衣 (示意)',
+        prompt: DEFAULT_PROMPT,
+        previewUrl: 'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=600&q=80',
+        file: null,
+        cloudUrl: 'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=600&q=80',
+        status: 'ready',
+        isPreset: true
+      },
+      {
+        id: 'preset-2',
+        name: '经典黑曜石皮夹克 (示意)',
+        prompt: DEFAULT_PROMPT,
+        previewUrl: 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=600&q=80',
+        file: null,
+        cloudUrl: 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=600&q=80',
+        status: 'ready',
+        isPreset: true
+      },
+      {
+        id: 'preset-3',
+        name: '高定香槟丝绸西装 (示意)',
+        prompt: DEFAULT_PROMPT,
+        previewUrl: 'https://images.unsplash.com/photo-1594938298603-c8148c4dae35?auto=format&fit=crop&w=600&q=80',
+        file: null,
+        cloudUrl: 'https://images.unsplash.com/photo-1594938298603-c8148c4dae35?auto=format&fit=crop&w=600&q=80',
+        status: 'ready',
+        isPreset: true
+      }
+    ];
+
+    // ==================== 2. 全局状态 ====================
+    const state = {
+      sdk: null,
+      sdkSource: '',
+      config: {
+        apiKey: localStorage.getItem('xmax_api_key') || '',
+        environment: localStorage.getItem('xmax_env') || 'china',
+        model: localStorage.getItem('xmax_model') || 'x2_1',
+        preset: localStorage.getItem('xmax_preset') || 'resolution1920x1080',
+        faceRestoration: localStorage.getItem('xmax_face_restoration') !== 'false',
+      },
+
+      garments: [...PRESET_GARMENTS],
+      selectedGarmentId: PRESET_GARMENTS[0].id,
+      wornGarmentId: null,
+
+      fitMode: 'contain',
+      isMirrored: true,
+      isPipEnabled: false,
+      isDemoMode: false,
+
+      stageStatus: 'idle',
+      client: null,
+      storage: null,
+      realtime: null,
+      localStream: null,
+      videoView: null,
+
+      elapsedSeconds: 0,
+      timerInterval: null,
+      logCount: 0,
+      logs: []
+    };
+
+    // ==================== 3. DOM 引用 ====================
+    const videoContainer = document.getElementById('xmax-video-container');
+    const localFallbackVideo = document.getElementById('localFallbackVideo');
+    const remoteFallbackVideo = document.getElementById('remoteFallbackVideo');
+    const pipContainer = document.getElementById('pipContainer');
+    const pipVideo = document.getElementById('pipVideo');
+    const insecureBanner = document.getElementById('insecureBanner');
+    const bannerDownloadBatBtn = document.getElementById('bannerDownloadBatBtn');
+    const configDownloadBatBtn = document.getElementById('configDownloadBatBtn');
+    const idlePlaceholder = document.getElementById('idlePlaceholder');
+    const loadingOverlay = document.getElementById('loadingOverlay');
+    const loadingTitle = document.getElementById('loadingTitle');
+    const loadingSubtitle = document.getElementById('loadingSubtitle');
+
+    const projectTitle = document.getElementById('projectTitle');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const liveTimer = document.getElementById('liveTimer');
+    const liveCost = document.getElementById('liveCost');
+    const sdkBadge = document.getElementById('sdkBadge');
+    const sdkBadgeText = document.getElementById('sdkBadgeText');
+    const sdkSourceText = document.getElementById('sdkSourceText');
+
+    const demoModeBtn = document.getElementById('demoModeBtn');
+    const demoModeLabel = document.getElementById('demoModeLabel');
+    const demoWardrobeBar = document.getElementById('demoWardrobeBar');
+    const fullscreenBtn = document.getElementById('fullscreenBtn');
+
+    const bigPreviewBtn = document.getElementById('bigPreviewBtn');
+    const cameraToggleBtn = document.getElementById('cameraToggleBtn');
+    const cameraToggleText = document.getElementById('cameraToggleText');
+    const primaryLiveBtn = document.getElementById('primaryLiveBtn');
+    const primaryBtnDot = document.getElementById('primaryBtnDot');
+    const primaryBtnText = document.getElementById('primaryBtnText');
+    const fitModeBtn = document.getElementById('fitModeBtn');
+    const fitModeText = document.getElementById('fitModeText');
+    const mirrorBtn = document.getElementById('mirrorBtn');
+    const pipBtn = document.getElementById('pipBtn');
+    const snapshotBtn = document.getElementById('snapshotBtn');
+
+    const uploadDropZone = document.getElementById('uploadDropZone');
+    const garmentFileInput = document.getElementById('garmentFileInput');
+    const wardrobeGrid = document.getElementById('wardrobeGrid');
+    const garmentCountBadge = document.getElementById('garmentCountBadge');
+
+    const configStatusBadge = document.getElementById('configStatusBadge');
+    const apiKeyInput = document.getElementById('apiKeyInput');
+    const toggleKeyVisBtn = document.getElementById('toggleKeyVisBtn');
+    const envSelect = document.getElementById('envSelect');
+    const modelSelect = document.getElementById('modelSelect');
+    const presetSelect = document.getElementById('presetSelect');
+    const faceRestorationToggle = document.getElementById('faceRestorationToggle');
+    const reloadSdkBtn = document.getElementById('reloadSdkBtn');
+    const logConsole = document.getElementById('logConsole');
+    const logCountBadge = document.getElementById('logCountBadge');
+    const copyLogsBtn = document.getElementById('copyLogsBtn');
+
+    // ==================== 4. Toast 提示、诊断日志与本地启动脚本生成 ====================
+    function downloadLocalLauncherBat() {
+      const batContent = [
+        '@echo off',
+        'chcp 65001 >nul',
+        'echo ==========================================',
+        'echo   ATELIER X 实时虚拟试衣镜 - 本地安全启动',
+        'echo ==========================================',
+        'echo 正在启动本地 localhost 服务以解除浏览器摄像头限制...',
+        'start "" "http://localhost:8080"',
+        'where python >nul 2>nul',
+        'if %errorlevel%==0 (',
+        '  python -m http.server 8080',
+        '  goto :eof',
+        ')',
+        'where npx >nul 2>nul',
+        'if %errorlevel%==0 (',
+        '  npx -y serve -l 8080 .',
+        '  goto :eof',
+        ')',
+        'echo 未检测到 Python 或 Node.js，请先安装其中任意一个后再双击运行！',
+        'pause'
+      ].join('\r\n');
+
+      const blob = new Blob([batContent], { type: 'application/octet-stream' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = '本地启动试衣镜.bat';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      showToast('已下载「本地启动试衣镜.bat」，请放到本网页同一文件夹内双击运行', 'success');
+    }
+
+    function formatCameraError(err) {
+      if (!window.isSecureContext || location.protocol === 'file:') {
+        return `当前为非安全上下文 (${location.protocol})，浏览器已禁用摄像头。请点击上方「一键下载：本地启动试衣镜.bat」通过 localhost 打开。`;
+      }
+      const name = err?.name || '';
+      const rawMsg = err?.message || String(err);
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        return `摄像头权限被拒绝 (${name})：请点击浏览器地址栏左侧图标允许使用摄像头后重试。`;
+      }
+      if (name === 'NotReadableError' || name === 'TrackStartError') {
+        return `摄像头正被占用 (${name})：请关闭 OBS、微信、腾讯会议或其他占用摄像头的网页标签页后重试。`;
+      }
+      if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        return `未检测到可用摄像头 (${name})：请检查摄像头是否正确连接。`;
+      }
+      if (name === 'OverconstrainedError') {
+        return `摄像头不支持当前画幅预设 (${name})：请在右侧尝试切换其他「采集画幅预设」。`;
+      }
+      return `无法打开摄像头 (${name || 'Error'})：${rawMsg}`;
+    }
+
+    function copyTextFallback(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } catch {}
+      ta.remove();
+    }
+
+    function showToast(msg, type = 'info') {
+      const container = document.getElementById('toastContainer');
+      const el = document.createElement('div');
+      const styles = {
+        info: 'bg-charcoal/95 border-white/15 text-alabaster',
+        success: 'bg-emerald-950/95 border-emerald-500/40 text-emerald-100',
+        error: 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+      };
+      el.className = `pointer-events-auto px-4 py-2.5 rounded-xl border backdrop-blur-md shadow-2xl text-xs font-medium flex items-center justify-between gap-3 transition-all duration-300 ${styles[type] || styles.info}`;
+
+      const textSpan = document.createElement('span');
+      textSpan.className = 'break-all leading-relaxed';
+      textSpan.textContent = msg;
+      el.appendChild(textSpan);
+
+      if (type === 'error') {
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[10px] text-white shrink-0 transition';
+        copyBtn.textContent = '复制报错';
+        copyBtn.addEventListener('click', () => {
+          copyTextFallback(msg);
+          copyBtn.textContent = '已复制';
+        });
+        el.appendChild(copyBtn);
+      }
+
+      container.appendChild(el);
+      const duration = type === 'error' ? 7000 : 3200;
+      setTimeout(() => {
+        el.style.opacity = '0';
+        el.style.transform = 'translateY(-6px)';
+        setTimeout(() => el.remove(), 300);
+      }, duration);
+    }
+
+    function addLog(msg, level = 'info') {
+      state.logCount += 1;
+      logCountBadge.textContent = `${state.logCount} 条`;
+      const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+      const line = `[${time}] ${msg}`;
+      state.logs.push(line);
+      const row = document.createElement('div');
+      const color = level === 'error' ? 'text-rose-400' : level === 'success' ? 'text-emeraldOk' : 'text-alabaster/70';
+      row.className = color;
+      row.textContent = line;
+      logConsole.appendChild(row);
+      logConsole.scrollTop = logConsole.scrollHeight;
+    }
+
+    // ==================== 5. 多路 ESM CDN 容灾加载 @xmaxai/web-sdk ====================
+    const SDK_CDNS = [
+      'https://esm.sh/@xmaxai/web-sdk',
+      'https://cdn.jsdelivr.net/npm/@xmaxai/web-sdk/+esm',
+      'https://unpkg.com/@xmaxai/web-sdk?module'
+    ];
+
+    function setSdkBadge(status, text) {
+      const map = {
+        loading: 'bg-amber-500/15 text-amber-300',
+        ready: 'bg-emeraldOk/15 text-emeraldOk',
+        error: 'bg-rose-500/15 text-rose-300'
+      };
+      sdkBadge.className = `hidden md:flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium hide-in-demo ${map[status]}`;
+      sdkBadgeText.textContent = text;
+    }
+
+    async function loadXmaxSdk() {
+      setSdkBadge('loading', 'SDK 加载中...');
+      sdkSourceText.textContent = '正在加载官方 SDK...';
+      for (const url of SDK_CDNS) {
+        const host = new URL(url).hostname;
+        try {
+          addLog(`尝试加载 @xmaxai/web-sdk (${host})`);
+          const mod = await import(url);
+          const resolved = mod?.XmaxClient ? mod : (mod?.default?.XmaxClient ? mod.default : null);
+          if (resolved) {
+            state.sdk = resolved;
+            state.sdkSource = host;
+            setSdkBadge('ready', 'SDK 已就绪');
+            sdkSourceText.textContent = `已就绪 · ${host}`;
+            addLog(`SDK 加载成功，来源: ${host}`, 'success');
+            return true;
+          }
+        } catch (err) {
+          addLog(`节点 ${host} 加载失败: ${err?.message || err}`, 'error');
+        }
+      }
+      setSdkBadge('error', 'SDK 加载失败');
+      sdkSourceText.textContent = '加载超时，请点击右侧重试';
+      showToast('官方 @xmaxai/web-sdk 加载失败，请检查网络连接后点击「重试加载 SDK」', 'error');
+      return false;
+    }
+
+    // ==================== 6. 状态机、计费与画面适配控制 ====================
+    function setStageStatus(status) {
+      state.stageStatus = status;
+      const map = {
+        idle: { dot: 'bg-alabaster/35', text: '待机' },
+        preview: { dot: 'bg-champagneLight', text: '仅本地预览（免费）' },
+        connecting: { dot: 'bg-amber-400 animate-live-pulse', text: '正在连接 X2.1...' },
+        live: { dot: 'bg-liveRed animate-live-pulse shadow-[0_0_8px_#EF4444]', text: 'X2.1 实时渲染中' }
+      };
+      const cfg = map[status] || map.idle;
+      statusDot.className = `w-2 h-2 rounded-full ${cfg.dot}`;
+      statusText.textContent = cfg.text;
+
+      if (status === 'connecting' || status === 'live') {
+        primaryLiveBtn.className = 'px-5 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white font-semibold text-xs sm:text-sm tracking-wide transition flex items-center gap-2 shadow-[0_0_20px_rgba(225,29,72,0.35)] whitespace-nowrap';
+        primaryBtnDot.className = 'w-2 h-2 rounded-sm bg-white';
+        primaryBtnText.textContent = '停止生成';
+      } else {
+        primaryLiveBtn.className = 'px-5 py-2 rounded-full bg-gradient-to-r from-champagne to-champagneLight hover:brightness-110 text-obsidian font-semibold text-xs sm:text-sm tracking-wide transition flex items-center gap-2 shadow-[0_0_22px_rgba(212,175,55,0.3)] whitespace-nowrap';
+        primaryBtnDot.className = 'w-2 h-2 rounded-full bg-obsidian';
+        primaryBtnText.textContent = '开始实时试穿';
+      }
+
+      cameraToggleText.textContent = state.localStream ? '关闭摄像头' : '开启摄像头';
+    }
+
+    function applyVideoDisplayModes() {
+      videoContainer.classList.toggle('fit-contain', state.fitMode === 'contain');
+      videoContainer.classList.toggle('fit-cover', state.fitMode === 'cover');
+      videoContainer.classList.toggle('is-mirrored', state.isMirrored);
+
+      fitModeText.textContent = state.fitMode === 'contain' ? '完整显示' : '铺满屏幕';
+      mirrorBtn.classList.toggle('text-champagneLight', state.isMirrored);
+      mirrorBtn.classList.toggle('text-alabaster/45', !state.isMirrored);
+      pipVideo.style.transform = state.isMirrored ? 'scaleX(-1)' : 'none';
+
+      // 同步更新 SDK VideoView 的 contentMode (VideoContentMode.fit / VideoContentMode.fill)
+      if (state.videoView && state.sdk?.VideoContentMode) {
+        const modeVal = state.fitMode === 'contain'
+          ? state.sdk.VideoContentMode.fit
+          : state.sdk.VideoContentMode.fill;
+        try {
+          if ('contentMode' in state.videoView) {
+            state.videoView.contentMode = modeVal;
+          } else if (typeof state.videoView.setContentMode === 'function') {
+            state.videoView.setContentMode(modeVal);
+          }
+        } catch {}
+      }
+    }
+
+    function startBillingTimer() {
+      stopBillingTimer();
+      state.elapsedSeconds = 0;
+      renderBilling();
+      state.timerInterval = setInterval(() => {
+        state.elapsedSeconds += 1;
+        renderBilling();
+      }, 1000);
+    }
+
+    function stopBillingTimer() {
+      if (state.timerInterval) {
+        clearInterval(state.timerInterval);
+        state.timerInterval = null;
+      }
+    }
+
+    function renderBilling() {
+      const m = String(Math.floor(state.elapsedSeconds / 60)).padStart(2, '0');
+      const s = String(state.elapsedSeconds % 60).padStart(2, '0');
+      liveTimer.textContent = `${m}:${s}`;
+      if (state.config.environment === 'global') {
+        liveCost.textContent = `$${(state.elapsedSeconds * 0.0016).toFixed(3)}`;
+      } else {
+        liveCost.textContent = `¥${(state.elapsedSeconds * 0.0056).toFixed(2)}`;
+      }
+    }
+
+    // ==================== 7. SDK 初始化、摄像头流与 XmaxRealtimeDualVideoView ====================
+    function ensureDualVideoView() {
+      if (state.videoView) return state.videoView;
+      const DualViewClass = state.sdk?.XmaxRealtimeDualVideoView || state.sdk?.XmaxRealtimeVideoView;
+      if (!DualViewClass) return null;
+
+      try {
+        const view = new DualViewClass();
+        if (typeof view.attach === 'function') {
+          view.attach(videoContainer);
+        } else if (view instanceof HTMLElement) {
+          videoContainer.appendChild(view);
+        } else if (view.element instanceof HTMLElement) {
+          videoContainer.appendChild(view.element);
+        }
+        state.videoView = view;
+        applyVideoDisplayModes();
+        addLog('已挂载官方 XmaxRealtimeDualVideoView 视频容器', 'success');
+        return view;
+      } catch (err) {
+        addLog(`DualVideoView 初始化回退至原生 video: ${err?.message || err}`);
+        return null;
+      }
+    }
+
+    function ensureXmaxClientAndServices() {
+      const {
+        XmaxClient,
+        XmaxConfiguration,
+        XmaxEnvironment,
+        XmaxLoggerOption,
+        RealtimeConfiguration,
+        RealtimeModel
+      } = state.sdk;
+
+      const envEnum = state.config.environment === 'global'
+        ? (XmaxEnvironment?.global ?? 'global')
+        : (XmaxEnvironment?.china ?? 'china');
+
+      const modelEnum = state.config.model === 'x2_0'
+        ? (RealtimeModel?.x2_0 ?? 'x2_0')
+        : (RealtimeModel?.x2_1 ?? 'x2_1');
+
+      const loggerOpt = XmaxLoggerOption?.none ?? { level: 'none' };
+
+      const client = new XmaxClient(new XmaxConfiguration({
+        apiKey: state.config.apiKey.trim(),
+        environment: envEnum,
+        loggerOptions: loggerOpt
+      }));
+
+      // 核心修复 1：优先调用官方文档的 createStorageService()，同时做兼容兜底
+      let storage = null;
+      if (typeof client.createStorageService === 'function') {
+        storage = client.createStorageService();
+        addLog('已通过 client.createStorageService() 创建存储服务', 'success');
+      } else if (typeof client.createStorageManager === 'function') {
+        storage = client.createStorageManager();
+        addLog('已通过兼容方法 createStorageManager() 创建存储服务');
+      } else if (client.storageService) {
+        storage = client.storageService;
+      } else if (client.storage) {
+        storage = client.storage;
+      }
+
+      const realtime = client.createRealtimeManager(new RealtimeConfiguration({
+        model: modelEnum,
+        isAdaptiveQualityEnabled: true
+      }));
+
+      state.client = client;
+      state.storage = storage;
+      state.realtime = realtime;
+    }
+
+    function resolveSdkCameraOptions() {
+      const presetMap = state.sdk?.RealtimeCameraPreset || {};
+      const selectedKey = state.config.preset || 'resolution1920x1080';
+      const preset = presetMap[selectedKey]
+        || presetMap.resolution1920x1080
+        || Object.values(presetMap)[0]
+        || selectedKey;
+
+      const positionMap = state.sdk?.CameraPosition || {};
+      const position = positionMap.front || 'front';
+
+      return { preset, position, useMicrophone: false };
+    }
+
+    function syncPipPreview(localStream) {
+      const videoTrack = localStream?.videoTrack || (localStream instanceof MediaStream ? localStream.getVideoTracks()[0] : null);
+      if (videoTrack) {
+        pipVideo.srcObject = new MediaStream([videoTrack]);
+        pipVideo.play().catch(() => {});
+      } else {
+        pipVideo.srcObject = null;
+      }
+      pipContainer.classList.toggle('hidden', !state.isPipEnabled || !videoTrack);
+    }
+
+    async function openCameraPreview(useSdkStream = false) {
+      if (state.localStream) return state.localStream;
+
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        const msg = formatCameraError(new Error('InsecureContext'));
+        addLog(msg, 'error');
+        showToast(msg, 'error');
+        throw new Error(msg);
+      }
+
+      let localStream = null;
+      try {
+        if (useSdkStream && state.realtime && typeof state.realtime.createLocalCameraStream === 'function') {
+          const camOpts = resolveSdkCameraOptions();
+          addLog(`调用 realtime.createLocalCameraStream(${JSON.stringify(camOpts)})`);
+          localStream = await state.realtime.createLocalCameraStream(camOpts);
+          addLog('已通过 SDK createLocalCameraStream() 获取高清摄像头流', 'success');
+        } else {
+          localStream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+            audio: false
+          });
+          const track = localStream.getVideoTracks()[0];
+          const settings = track?.getSettings?.();
+          addLog(`本地免费预览摄像头已开启 (${settings?.width || '?'}×${settings?.height || '?'})`, 'success');
+        }
+      } catch (err) {
+        const friendly = formatCameraError(err);
+        addLog(`摄像头打开失败: ${err?.name || 'Error'} - ${err?.message || err}`, 'error');
+        showToast(friendly, 'error');
+        throw err;
+      }
+
+      state.localStream = localStream;
+      idlePlaceholder.classList.add('opacity-0', 'pointer-events-none');
+      syncPipPreview(localStream);
+
+      // 绑定本地画面到 DualVideoView 或原生 fallback video
+      const videoTrack = localStream?.videoTrack || (localStream instanceof MediaStream ? localStream.getVideoTracks()[0] : null);
+      const view = ensureDualVideoView();
+
+      if (view && videoTrack && ('localTrack' in view || typeof view.setLocalTrack === 'function')) {
+        if (typeof view.setLocalTrack === 'function') {
+          view.setLocalTrack(videoTrack);
+        } else {
+          view.localTrack = videoTrack;
+        }
+        localFallbackVideo.classList.add('hidden');
+      } else {
+        const ms = localStream instanceof MediaStream
+          ? localStream
+          : (videoTrack ? new MediaStream([videoTrack]) : null);
+        if (ms) {
+          localFallbackVideo.srcObject = ms;
+          localFallbackVideo.classList.remove('hidden');
+          await localFallbackVideo.play().catch(() => {});
+        }
+      }
+
+      return localStream;
+    }
+
+    function closeCameraPreview() {
+      if (state.localStream) {
+        try {
+          if (typeof state.localStream.stop === 'function') {
+            state.localStream.stop();
+          }
+          if (state.localStream instanceof MediaStream) {
+            state.localStream.getTracks().forEach(t => t.stop());
+          }
+          if (state.localStream?.videoTrack?.stop) {
+            state.localStream.videoTrack.stop();
+          }
+          if (state.localStream?.mediaStreamTrack?.stop) {
+            state.localStream.mediaStreamTrack.stop();
+          }
+        } catch {}
+        state.localStream = null;
+      }
+      if (state.videoView && 'localTrack' in state.videoView) {
+        try { state.videoView.localTrack = null; } catch {}
+      }
+      localFallbackVideo.srcObject = null;
+      localFallbackVideo.classList.add('hidden');
+      remoteFallbackVideo.srcObject = null;
+      remoteFallbackVideo.classList.add('hidden');
+      pipVideo.srcObject = null;
+      pipContainer.classList.add('hidden');
+      idlePlaceholder.classList.remove('opacity-0', 'pointer-events-none');
+    }
+
+    // ==================== 8. 服装上传 (createStorageService) 与 200ms 热换装 ====================
+    async function ensureGarmentReferenceUrl(garment) {
+      // 已有缓存的云端 URL 或公网 HTTPS 链接，直接复用避免重复上传
+      if (garment.cloudUrl) {
+        return garment.cloudUrl;
+      }
+
+      if (!state.storage || typeof state.storage.uploadImage !== 'function') {
+        throw new Error('存储服务未就绪：client.createStorageService().uploadImage 不可用');
+      }
+
+      let fileData = garment.file;
+      if (!fileData && garment.previewUrl) {
+        const resp = await fetch(garment.previewUrl);
+        fileData = await resp.blob();
+      }
+      if (!fileData) {
+        throw new Error('当前服装缺少有效的图片文件');
+      }
+
+      garment.status = 'uploading';
+      renderWardrobe();
+
+      const t0 = performance.now();
+      addLog(`正在调用 storage.uploadImage() 上传「${garment.name}」...`);
+
+      const uploaded = await state.storage.uploadImage({
+        data: fileData,
+        fileName: fileData.name || `${garment.id}.png`,
+        contentType: fileData.type || 'image/png'
+      });
+
+      const referenceUrl = typeof uploaded === 'string'
+        ? uploaded
+        : (uploaded?.url || uploaded?.downloadUrl || uploaded?.fileUrl || uploaded?.path);
+
+      if (!referenceUrl) {
+        garment.status = 'idle';
+        renderWardrobe();
+        throw new Error('uploadImage() 成功但未返回有效的图片 URL');
+      }
+
+      garment.cloudUrl = referenceUrl;
+      garment.status = 'ready';
+      renderWardrobe();
+
+      const ms = Math.round(performance.now() - t0);
+      addLog(`服装「${garment.name}」上传成功 (${ms}ms)`, 'success');
+      return referenceUrl;
+    }
+
+    function bindRemoteStreamToStage(remoteStream) {
+      if (!remoteStream) return;
+      const remoteTrack = remoteStream.videoTrack || remoteStream.track || (remoteStream instanceof MediaStream ? remoteStream.getVideoTracks()[0] : null);
+      const view = ensureDualVideoView();
+
+      if (view && remoteTrack && ('remoteTrack' in view || typeof view.setRemoteTrack === 'function')) {
+        if (typeof view.setRemoteTrack === 'function') {
+          view.setRemoteTrack(remoteTrack);
+        } else {
+          view.remoteTrack = remoteTrack;
+        }
+        remoteFallbackVideo.classList.add('hidden');
+        localFallbackVideo.classList.add('hidden');
+      } else {
+        const ms = remoteStream instanceof MediaStream
+          ? remoteStream
+          : (remoteTrack ? new MediaStream([remoteTrack]) : null);
+        if (ms) {
+          remoteFallbackVideo.srcObject = ms;
+          remoteFallbackVideo.classList.remove('hidden');
+          localFallbackVideo.classList.add('hidden');
+          remoteFallbackVideo.play().catch(() => {});
+        }
+      }
+    }
+
+    async function startLiveTryOn() {
+      if (!state.sdk) {
+        showToast('Xmax Web SDK 尚未加载完成，请稍候或点击「重试加载 SDK」', 'error');
+        return;
+      }
+      if (!state.config.apiKey.trim()) {
+        showToast('请先在右侧「Xmax X2.1 引擎配置」中填入您的 API Key', 'error');
+        document.getElementById('configPanel').open = true;
+        apiKeyInput.focus();
+        return;
+      }
+
+      const garment = state.garments.find(g => g.id === state.selectedGarmentId);
+      if (!garment) {
+        showToast('请先在右侧选择或上传一件服装', 'error');
+        return;
+      }
+
+      setStageStatus('connecting');
+      loadingOverlay.classList.remove('hidden');
+      loadingTitle.textContent = '正在初始化 Xmax X2.1 实时引擎...';
+      loadingSubtitle.textContent = '正在建立低延迟通道并准备参考服装';
+
+      try {
+        ensureXmaxClientAndServices();
+
+        // 核心修复 2：调用 SDK createLocalCameraStream 前，先彻底释放原生预览流并等待 150ms，避免 Windows 摄像头冲突
+        if (state.localStream instanceof MediaStream) {
+          addLog('正在释放本地预览摄像头流，准备移交至 Xmax SDK...');
+          closeCameraPreview();
+          await new Promise(r => setTimeout(r, 150));
+        }
+
+        if (!state.localStream) {
+          loadingTitle.textContent = '正在开启高清摄像头...';
+          await openCameraPreview(true);
+        }
+
+        loadingTitle.textContent = `正在同步服装「${garment.name}」...`;
+        const referenceUrl = await ensureGarmentReferenceUrl(garment);
+
+        loadingTitle.textContent = '正在启动 Xmax X2.1 实时换装...';
+        const { RealtimeContext } = state.sdk;
+        const t0 = performance.now();
+
+        const remoteStream = await state.realtime.startGeneration({
+          localStream: state.localStream,
+          context: new RealtimeContext({
+            prompt: garment.prompt || DEFAULT_PROMPT,
+            referencePath: referenceUrl
+          }),
+          faceRestoration: state.config.faceRestoration
+        });
+
+        bindRemoteStreamToStage(remoteStream);
+
+        const elapsed = Math.round(performance.now() - t0);
+        addLog(`startGeneration() 启动成功，响应耗时 ${elapsed}ms`, 'success');
+
+        state.wornGarmentId = garment.id;
+        renderWardrobe();
+        loadingOverlay.classList.add('hidden');
+        setStageStatus('live');
+        startBillingTimer();
+        showToast(`实时试穿已启动：${garment.name}`, 'success');
+      } catch (err) {
+        loadingOverlay.classList.add('hidden');
+        const msg = err?.message || String(err);
+        addLog(`启动失败: ${msg}`, 'error');
+        showToast(`启动失败：${msg}`, 'error');
+        setStageStatus(state.localStream ? 'preview' : 'idle');
+      }
+    }
+
+    async function hotSwapGarment(garment) {
+      if (state.stageStatus !== 'live' || !state.realtime) return;
+
+      try {
+        const referenceUrl = await ensureGarmentReferenceUrl(garment);
+        const { RealtimeContext } = state.sdk;
+        const t0 = performance.now();
+
+        addLog(`热换装 -> 「${garment.name}」...`);
+        const remoteStream = await state.realtime.startGeneration({
+          localStream: state.localStream,
+          context: new RealtimeContext({
+            prompt: garment.prompt || DEFAULT_PROMPT,
+            referencePath: referenceUrl
+          }),
+          faceRestoration: state.config.faceRestoration
+        });
+
+        if (remoteStream) {
+          bindRemoteStreamToStage(remoteStream);
+        }
+
+        state.wornGarmentId = garment.id;
+        renderWardrobe();
+        const elapsed = Math.round(performance.now() - t0);
+        addLog(`热换装完成 (${elapsed}ms)：${garment.name}`, 'success');
+        showToast(`已切换：${garment.name}`, 'success');
+      } catch (err) {
+        const msg = err?.message || String(err);
+        addLog(`热换装失败: ${msg}`, 'error');
+        showToast(`换装失败：${msg}`, 'error');
+      }
+    }
+
+    async function stopLiveGeneration(keepCamera = true) {
+      stopBillingTimer();
+      loadingOverlay.classList.add('hidden');
+      state.wornGarmentId = null;
+
+      if (state.realtime) {
+        try {
+          if (typeof state.realtime.disconnect === 'function') {
+            await state.realtime.disconnect();
+          } else if (typeof state.realtime.stopGeneration === 'function') {
+            await state.realtime.stopGeneration();
+          }
+        } catch (e) {
+          addLog(`断开会话提示: ${e?.message || e}`);
+        }
+      }
+
+      if (state.videoView && 'remoteTrack' in state.videoView) {
+        try { state.videoView.remoteTrack = null; } catch {}
+      }
+      remoteFallbackVideo.srcObject = null;
+      remoteFallbackVideo.classList.add('hidden');
+
+      if (!keepCamera) {
+        closeCameraPreview();
+        setStageStatus('idle');
+      } else {
+        setStageStatus(state.localStream ? 'preview' : 'idle');
+      }
+      renderWardrobe();
+    }
+
+    // ==================== 9. 服装库渲染与上传 ====================
+    function addLocalFiles(files) {
+      const valid = Array.from(files).filter(f => f.type.startsWith('image/'));
+      if (!valid.length) {
+        showToast('请上传 JPG / PNG / WebP 格式的图片', 'error');
+        return;
+      }
+
+      let firstId = null;
+      valid.forEach((file) => {
+        const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random());
+        if (!firstId) firstId = id;
+        state.garments.unshift({
+          id,
+          name: file.name.replace(/\.[^/.]+$/, ''),
+          prompt: DEFAULT_PROMPT,
+          previewUrl: URL.createObjectURL(file),
+          file,
+          cloudUrl: null,
+          status: 'idle',
+          isPreset: false
+        });
+      });
+
+      state.selectedGarmentId = firstId;
+      renderWardrobe();
+      showToast(`已添加 ${valid.length} 件本地服装`, 'success');
+    }
+
+    function renderWardrobe() {
+      wardrobeGrid.innerHTML = '';
+      demoWardrobeBar.innerHTML = '';
+      garmentCountBadge.textContent = `${state.garments.length} 件`;
+
+      state.garments.forEach((item) => {
+        const isSelected = item.id === state.selectedGarmentId;
+        const isWorn = item.id === state.wornGarmentId && state.stageStatus === 'live';
+
+        // 1) 右侧服装卡片
+        const card = document.createElement('div');
+        card.className = `group relative rounded-2xl overflow-hidden bg-surface border transition-all flex flex-col cursor-pointer ${
+          isSelected
+            ? 'border-champagne ring-1 ring-champagne/60 shadow-[0_0_16px_rgba(212,175,55,0.2)]'
+            : 'hairline hover:border-white/25'
+        }`;
+
+        let badgeHtml = '';
+        if (item.status === 'uploading') {
+          badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-amber-500/90 text-obsidian text-[9px] font-semibold">上传中...</span>';
+        } else if (isWorn) {
+          badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-emeraldOk text-obsidian text-[9px] font-semibold shadow">已上身</span>';
+        } else if (isSelected) {
+          badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-champagne text-obsidian text-[9px] font-semibold">已选中</span>';
+        } else if (item.cloudUrl) {
+          badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-black/65 text-alabaster/80 text-[9px] backdrop-blur-sm">已就绪</span>';
+        }
+
+        card.innerHTML = `
+          <div class="relative aspect-[3/4] bg-obsidian overflow-hidden">
+            <img src="${item.previewUrl}" alt="${item.name}" class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" onerror="this.src='https://placehold.co/300x400/121318/D4AF37?text=Garment'" />
+            <div class="absolute top-2 left-2 flex flex-col gap-1 items-start">${badgeHtml}</div>
+            <button data-delete="${item.id}" class="absolute top-2 right-2 w-6 h-6 rounded-full bg-black/65 hover:bg-rose-600 text-white/80 hover:text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition" title="删除">
+              <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" />
+              </svg>
+            </button>
+          </div>
+          <div class="p-2 flex flex-col gap-1 bg-surface">
+            <input data-name="${item.id}" type="text" value="${item.name}" class="w-full bg-transparent text-[11px] font-medium text-alabaster focus:outline-none focus:text-champagneLight truncate" placeholder="服装名称" />
+            <input data-prompt="${item.id}" type="text" value="${item.prompt}" class="w-full bg-obsidian/70 border hairline rounded-lg px-2 py-1 text-[10px] text-alabaster/70 focus:outline-none focus:border-champagne/60" placeholder="试穿 Prompt..." />
+          </div>
+        `;
+
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('button[data-delete]') || e.target.tagName === 'INPUT') return;
+          state.selectedGarmentId = item.id;
+          renderWardrobe();
+          if (state.stageStatus === 'live') {
+            hotSwapGarment(item);
+          }
+        });
+
+        card.querySelector('button[data-delete]').addEventListener('click', (e) => {
+          e.stopPropagation();
+          if (item.file && item.previewUrl.startsWith('blob:')) {
+            URL.revokeObjectURL(item.previewUrl);
+          }
+          state.garments = state.garments.filter(g => g.id !== item.id);
+          if (state.selectedGarmentId === item.id) {
+            state.selectedGarmentId = state.garments[0]?.id || null;
+          }
+          renderWardrobe();
+        });
+
+        card.querySelector('input[data-name]').addEventListener('input', (e) => {
+          item.name = e.target.value;
+        });
+
+        card.querySelector('input[data-prompt]').addEventListener('change', (e) => {
+          item.prompt = e.target.value.trim() || DEFAULT_PROMPT;
+          if (state.selectedGarmentId === item.id && state.stageStatus === 'live') {
+            hotSwapGarment(item);
+          }
+        });
+
+        wardrobeGrid.appendChild(card);
+
+        // 2) 纯净演示模式底部极简悬浮条缩略图
+        const thumb = document.createElement('button');
+        thumb.type = 'button';
+        thumb.title = item.name;
+        thumb.className = `relative w-12 h-16 rounded-xl overflow-hidden shrink-0 border-2 transition ${
+          isSelected ? 'border-champagne scale-105' : 'border-transparent opacity-70 hover:opacity-100'
+        }`;
+        thumb.innerHTML = `<img src="${item.previewUrl}" class="w-full h-full object-cover" />`;
+        thumb.addEventListener('click', () => {
+          state.selectedGarmentId = item.id;
+          renderWardrobe();
+          if (state.stageStatus === 'live') {
+            hotSwapGarment(item);
+          }
+        });
+        demoWardrobeBar.appendChild(thumb);
+      });
+    }
+
+    // ==================== 10. 事件绑定 ====================
+    async function handleCameraToggle() {
+      if (state.stageStatus === 'live' || state.stageStatus === 'connecting') {
+        showToast('请先点击「停止生成」结束实时渲染', 'info');
+        return;
+      }
+      if (state.localStream) {
+        closeCameraPreview();
+        setStageStatus('idle');
+        showToast('已关闭摄像头预览');
+      } else {
+        try {
+          await openCameraPreview();
+          setStageStatus('preview');
+          showToast('已开启免费本地预览（不消耗额度）', 'success');
+        } catch {}
+      }
+    }
+
+    bigPreviewBtn.addEventListener('click', handleCameraToggle);
+    cameraToggleBtn.addEventListener('click', handleCameraToggle);
+
+    primaryLiveBtn.addEventListener('click', () => {
+      if (state.stageStatus === 'live' || state.stageStatus === 'connecting') {
+        stopLiveGeneration(true);
+        showToast('已停止实时试穿并停止计费');
+      } else {
+        startLiveTryOn();
+      }
+    });
+
+    // 完整显示 / 铺满屏幕 切换
+    fitModeBtn.addEventListener('click', () => {
+      state.fitMode = state.fitMode === 'contain' ? 'cover' : 'contain';
+      applyVideoDisplayModes();
+      showToast(state.fitMode === 'contain' ? '已切换为「完整显示」（不裁切画面）' : '已切换为「铺满屏幕」');
+    });
+
+    // 镜像翻转
+    mirrorBtn.addEventListener('click', () => {
+      state.isMirrored = !state.isMirrored;
+      applyVideoDisplayModes();
+      showToast(state.isMirrored ? '已开启水平镜像' : '已关闭水平镜像');
+    });
+
+    // 原画画中画对比
+    pipBtn.addEventListener('click', () => {
+      state.isPipEnabled = !state.isPipEnabled;
+      pipBtn.classList.toggle('text-champagneLight', state.isPipEnabled);
+      pipBtn.classList.toggle('text-alabaster/65', !state.isPipEnabled);
+      syncPipPreview(state.localStream);
+      showToast(state.isPipEnabled ? '已开启原画画中画对比' : '已关闭原画画中画对比');
+    });
+
+    // 一键下载本地启动 .bat
+    bannerDownloadBatBtn.addEventListener('click', downloadLocalLauncherBat);
+    configDownloadBatBtn.addEventListener('click', downloadLocalLauncherBat);
+
+    // 复制诊断日志
+    copyLogsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      copyTextFallback(state.logs.join('\n') || '暂无日志');
+      showToast('已复制全部诊断日志到剪贴板', 'success');
+    });
+
+    // 拍照保存高清 PNG
+    snapshotBtn.addEventListener('click', () => {
+      const videos = Array.from(videoContainer.querySelectorAll('video')).filter(v => v.videoWidth > 0 && !v.classList.contains('hidden'));
+      const activeVideo = videos[videos.length - 1];
+      if (!activeVideo) {
+        showToast('当前暂无可拍摄画面，请先开启摄像头', 'error');
+        return;
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = activeVideo.videoWidth;
+      canvas.height = activeVideo.videoHeight;
+      const ctx = canvas.getContext('2d');
+      if (state.isMirrored) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(activeVideo, 0, 0, canvas.width, canvas.height);
+      const a = document.createElement('a');
+      a.download = `ATELIER-X-${Date.now()}.png`;
+      a.href = canvas.toDataURL('image/png');
+      a.click();
+      showToast('已保存高清试穿照片 (PNG)', 'success');
+    });
+
+    // 全屏
+    fullscreenBtn.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen().catch(() => {});
+      } else {
+        document.exitFullscreen().catch(() => {});
+      }
+    });
+
+    // 纯净演示模式 (快捷键 H)
+    function toggleDemoMode() {
+      state.isDemoMode = !state.isDemoMode;
+      document.body.classList.toggle('demo-mode', state.isDemoMode);
+      demoModeLabel.textContent = state.isDemoMode ? '退出演示模式' : '纯净演示模式';
+      showToast(state.isDemoMode ? '已进入纯净演示模式（按 H 键可随时退出）' : '已退出纯净演示模式');
+    }
+    demoModeBtn.addEventListener('click', toggleDemoMode);
+    window.addEventListener('keydown', (e) => {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable) return;
+      if (e.key === 'h' || e.key === 'H') toggleDemoMode();
+    });
+
+    // 项目标题持久化
+    const savedTitle = localStorage.getItem('xmax_project_title');
+    if (savedTitle) projectTitle.textContent = savedTitle;
+    projectTitle.addEventListener('blur', () => {
+      const val = projectTitle.textContent.trim() || 'ATELIER X · 智能实时虚拟试衣镜';
+      projectTitle.textContent = val;
+      localStorage.setItem('xmax_project_title', val);
+    });
+
+    // 上传交互
+    uploadDropZone.addEventListener('click', () => garmentFileInput.click());
+    garmentFileInput.addEventListener('change', (e) => {
+      if (e.target.files.length) addLocalFiles(e.target.files);
+      e.target.value = '';
+    });
+    uploadDropZone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      uploadDropZone.classList.add('drop-active');
+    });
+    uploadDropZone.addEventListener('dragleave', () => uploadDropZone.classList.remove('drop-active'));
+    uploadDropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      uploadDropZone.classList.remove('drop-active');
+      if (e.dataTransfer.files.length) addLocalFiles(e.dataTransfer.files);
+    });
+
+    // 配置自动保存
+    function syncConfigUI() {
+      apiKeyInput.value = state.config.apiKey;
+      envSelect.value = state.config.environment;
+      modelSelect.value = state.config.model;
+      presetSelect.value = state.config.preset;
+      faceRestorationToggle.checked = state.config.faceRestoration;
+      if (state.config.apiKey.trim()) {
+        configStatusBadge.textContent = state.config.environment === 'global' ? '已配置 · 海外' : '已配置 · 大陆';
+        configStatusBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-emeraldOk/15 text-emeraldOk';
+      } else {
+        configStatusBadge.textContent = '未填 Key';
+        configStatusBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300';
+      }
+      renderBilling();
+    }
+
+    apiKeyInput.addEventListener('input', () => {
+      state.config.apiKey = apiKeyInput.value.trim();
+      localStorage.setItem('xmax_api_key', state.config.apiKey);
+      syncConfigUI();
+    });
+    envSelect.addEventListener('change', () => {
+      state.config.environment = envSelect.value;
+      localStorage.setItem('xmax_env', state.config.environment);
+      syncConfigUI();
+    });
+    modelSelect.addEventListener('change', () => {
+      state.config.model = modelSelect.value;
+      localStorage.setItem('xmax_model', state.config.model);
+    });
+    presetSelect.addEventListener('change', () => {
+      state.config.preset = presetSelect.value;
+      localStorage.setItem('xmax_preset', state.config.preset);
+    });
+    faceRestorationToggle.addEventListener('change', () => {
+      state.config.faceRestoration = faceRestorationToggle.checked;
+      localStorage.setItem('xmax_face_restoration', String(state.config.faceRestoration));
+    });
+    toggleKeyVisBtn.addEventListener('click', () => {
+      apiKeyInput.type = apiKeyInput.type === 'password' ? 'text' : 'password';
+    });
+    reloadSdkBtn.addEventListener('click', () => loadXmaxSdk());
+
+    window.addEventListener('beforeunload', () => {
+      if (state.stageStatus === 'live') {
+        stopLiveGeneration(false);
+      }
+    });
+
+    // ==================== 11. 启动初始化 ====================
+    if (!window.isSecureContext || location.protocol === 'file:') {
+      insecureBanner.classList.remove('hidden');
+      addLog(`检测到非安全上下文 (${location.protocol})，已显示本地启动脚本引导条`, 'error');
+    }
+    syncConfigUI();
+    applyVideoDisplayModes();
+    renderWardrobe();
+    loadXmaxSdk();
+  </script>
+</body>
+</html>
