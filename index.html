@@ -918,15 +918,54 @@
       return { preset, position, useMicrophone: false };
     }
 
-    function syncPipPreview(localStream) {
-      const videoTrack = localStream?.videoTrack || (localStream instanceof MediaStream ? localStream.getVideoTracks()[0] : null);
-      if (videoTrack) {
-        pipVideo.srcObject = new MediaStream([videoTrack]);
-        pipVideo.play().catch(() => {});
-      } else {
-        pipVideo.srcObject = null;
+    /**
+     * 安全探测并解析浏览器原生 MediaStream，彻底避免将 SDK 封装对象直接传入 new MediaStream([...])
+     */
+    function resolveNativeMediaStream(source) {
+      if (!source) return null;
+      if (source instanceof MediaStream) return source;
+
+      const streamCandidates = [
+        source.mediaStream,
+        typeof source.getMediaStream === 'function' ? source.getMediaStream() : null
+      ];
+      for (const s of streamCandidates) {
+        if (s instanceof MediaStream) return s;
       }
-      pipContainer.classList.toggle('hidden', !state.isPipEnabled || !videoTrack);
+
+      const trackCandidates = [
+        source instanceof MediaStreamTrack ? source : null,
+        typeof source.videoTrack?.getMediaStreamTrack === 'function' ? source.videoTrack.getMediaStreamTrack() : null,
+        typeof source.getMediaStreamTrack === 'function' ? source.getMediaStreamTrack() : null,
+        source.videoTrack?.mediaStreamTrack,
+        source.mediaStreamTrack,
+        source.videoTrack,
+        source.track,
+        typeof source.getVideoTracks === 'function' ? source.getVideoTracks()?.[0] : null
+      ];
+      for (const t of trackCandidates) {
+        if (t instanceof MediaStreamTrack) {
+          return new MediaStream([t]);
+        }
+      }
+      return null;
+    }
+
+    function syncPipPreview(localStream) {
+      try {
+        const nativeStream = resolveNativeMediaStream(localStream);
+        if (nativeStream) {
+          pipVideo.srcObject = nativeStream;
+          pipVideo.play().catch(() => {});
+        } else {
+          pipVideo.srcObject = null;
+        }
+        pipContainer.classList.toggle('hidden', !state.isPipEnabled || !nativeStream);
+      } catch (err) {
+        pipVideo.srcObject = null;
+        pipContainer.classList.add('hidden');
+        addLog('原画画中画绑定跳过（不影响实时试穿）: ' + (err?.message || err));
+      }
     }
 
     async function openCameraPreview(useSdkStream = false) {
@@ -971,20 +1010,28 @@
       const view = ensureDualVideoView();
 
       if (view && videoTrack && ('localTrack' in view || typeof view.setLocalTrack === 'function')) {
-        if (typeof view.setLocalTrack === 'function') {
-          view.setLocalTrack(videoTrack);
-        } else {
-          view.localTrack = videoTrack;
+        try {
+          if (typeof view.setLocalTrack === 'function') {
+            view.setLocalTrack(videoTrack);
+          } else {
+            view.localTrack = videoTrack;
+          }
+          localFallbackVideo.classList.add('hidden');
+        } catch (err) {
+          addLog(`DualVideoView 本地轨道绑定回退: ${err?.message || err}`);
         }
-        localFallbackVideo.classList.add('hidden');
       } else {
-        const ms = localStream instanceof MediaStream
-          ? localStream
-          : (videoTrack ? new MediaStream([videoTrack]) : null);
+        const ms = resolveNativeMediaStream(localStream);
         if (ms) {
           localFallbackVideo.srcObject = ms;
           localFallbackVideo.classList.remove('hidden');
           await localFallbackVideo.play().catch(() => {});
+        } else if (typeof localStream?.play === 'function') {
+          try {
+            localStream.play(videoContainer);
+          } catch (err) {
+            addLog(`SDK 本地流播放提示: ${err?.message || err}`);
+          }
         }
       }
 
@@ -1078,22 +1125,32 @@
       const view = ensureDualVideoView();
 
       if (view && remoteTrack && ('remoteTrack' in view || typeof view.setRemoteTrack === 'function')) {
-        if (typeof view.setRemoteTrack === 'function') {
-          view.setRemoteTrack(remoteTrack);
-        } else {
-          view.remoteTrack = remoteTrack;
-        }
-        remoteFallbackVideo.classList.add('hidden');
-        localFallbackVideo.classList.add('hidden');
-      } else {
-        const ms = remoteStream instanceof MediaStream
-          ? remoteStream
-          : (remoteTrack ? new MediaStream([remoteTrack]) : null);
-        if (ms) {
-          remoteFallbackVideo.srcObject = ms;
-          remoteFallbackVideo.classList.remove('hidden');
+        try {
+          if (typeof view.setRemoteTrack === 'function') {
+            view.setRemoteTrack(remoteTrack);
+          } else {
+            view.remoteTrack = remoteTrack;
+          }
+          remoteFallbackVideo.classList.add('hidden');
           localFallbackVideo.classList.add('hidden');
-          remoteFallbackVideo.play().catch(() => {});
+          return;
+        } catch (err) {
+          addLog(`DualVideoView 远端轨道绑定回退: ${err?.message || err}`);
+        }
+      }
+
+      const ms = resolveNativeMediaStream(remoteStream);
+      if (ms) {
+        remoteFallbackVideo.srcObject = ms;
+        remoteFallbackVideo.classList.remove('hidden');
+        localFallbackVideo.classList.add('hidden');
+        remoteFallbackVideo.play().catch(() => {});
+      } else if (typeof remoteStream.play === 'function') {
+        try {
+          remoteStream.play(videoContainer);
+          localFallbackVideo.classList.add('hidden');
+        } catch (err) {
+          addLog(`SDK 远端流播放提示: ${err?.message || err}`);
         }
       }
     }
