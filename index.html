@@ -409,15 +409,21 @@
                 <div class="flex flex-col gap-1">
                   <label for="presetSelect" class="text-[11px] text-alabaster/70">采集画幅预设</label>
                   <select id="presetSelect" class="w-full bg-obsidian border hairline rounded-xl px-2.5 py-2 text-[11px] text-alabaster focus:outline-none focus:border-champagne">
-                    <option value="resolution1920x1080">16:9 横屏 (1920×1080)</option>
-                    <option value="resolution1080x1920">9:16 竖屏 (1080×1920)</option>
-                    <option value="resolution1408x1408">1:1 方形 (1408×1408)</option>
+                    <option value="resolution1920x1080">1080p (1920×1080)</option>
+                    <option value="resolution1280x720">720p (1280×720)</option>
+                    <option value="resolution960x540">540p (960×540)</option>
                   </select>
                 </div>
                 <label class="flex items-center justify-between bg-obsidian border hairline rounded-xl px-2.5 py-2 cursor-pointer select-none">
                   <span class="text-[11px] text-alabaster/80">人脸保持</span>
                   <input id="faceRestorationToggle" type="checkbox" checked class="accent-[#D4AF37] w-3.5 h-3.5 cursor-pointer" />
                 </label>
+              </div>
+
+              <!-- 自定义补充提示词 -->
+              <div class="flex flex-col gap-1">
+                <label for="customPromptInput" class="text-[11px] text-alabaster/70">自定义补充提示词（可选）</label>
+                <input id="customPromptInput" type="text" placeholder="如：柔和棚拍光影、自然垂坠感..." class="w-full bg-obsidian border hairline rounded-xl px-3 py-2 text-[11px] text-alabaster placeholder-alabaster/30 focus:outline-none focus:border-champagne" />
               </div>
 
               <!-- 一键下载本地启动脚本 -->
@@ -440,9 +446,10 @@
           <details id="logPanel" class="rounded-2xl border hairline bg-obsidian/70 overflow-hidden">
             <summary class="px-4 py-2.5 text-[11px] text-alabaster/70 hover:text-champagneLight cursor-pointer select-none flex items-center justify-between">
               <span>实时运行诊断日志</span>
-              <div class="flex items-center gap-2">
+              <div class="flex items-center gap-1.5">
                 <span id="logCountBadge" class="font-mono text-[10px] text-alabaster/40">0 条</span>
-                <button id="copyLogsBtn" type="button" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-alabaster/80 transition">复制日志</button>
+                <button id="copyLogsBtn" type="button" class="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-alabaster/80 transition">复制</button>
+                <button id="clearLogsBtn" type="button" class="px-2 py-0.5 rounded bg-white/10 hover:bg-rose-500/30 text-[10px] text-alabaster/80 transition">清空</button>
               </div>
             </summary>
             <div id="logConsole" class="px-3.5 pb-3 max-h-40 overflow-y-auto font-mono text-[10px] leading-relaxed space-y-1 text-alabaster/65 border-t hairline pt-2"></div>
@@ -457,11 +464,13 @@
   <script type="module">
     /**
      * ATELIER X · Xmax X2.1 实时 AI 虚拟试衣镜
-     * 修复 1：严格传参 realtime.createLocalCameraStream({ preset, position, useMicrophone: false })
-     * 修复 2：启动前彻底释放本地预览流防 Windows 摄像头冲突 + 精准报错码识别 + 一键下载本地启动 .bat
+     * 严格遵循官方 @xmaxai/web-sdk 标准流程：
+     * 1. 完整定义 ensureGarmentReferenceUrl() 云端同步与缓存
+     * 2. 统一 cleanupRealtimeResources() 彻底释放旧实例与摄像头句柄
+     * 3. 同一 realtime 实例创建并启动 localStream -> startGeneration -> 热换装 updateContext
      */
 
-    const DEFAULT_PROMPT = '视频中人物衣服替换成参考图中衣服';
+    const DEFAULT_PROMPT = '将视频中人物身上穿的衣服实时替换为参考图中的服装，保持自然贴合的垂坠感与真实光影';
 
     // ==================== 1. 预置 3 套高定示例服装 ====================
     const PRESET_GARMENTS = [
@@ -472,7 +481,7 @@
         previewUrl: 'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=600&q=80',
         file: null,
         cloudUrl: 'https://images.unsplash.com/photo-1591047139829-d91aecb6caea?auto=format&fit=crop&w=600&q=80',
-        status: 'ready',
+        status: 'synced',
         isPreset: true
       },
       {
@@ -482,7 +491,7 @@
         previewUrl: 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=600&q=80',
         file: null,
         cloudUrl: 'https://images.unsplash.com/photo-1551028719-00167b16eac5?auto=format&fit=crop&w=600&q=80',
-        status: 'ready',
+        status: 'synced',
         isPreset: true
       },
       {
@@ -492,7 +501,7 @@
         previewUrl: 'https://images.unsplash.com/photo-1594938298603-c8148c4dae35?auto=format&fit=crop&w=600&q=80',
         file: null,
         cloudUrl: 'https://images.unsplash.com/photo-1594938298603-c8148c4dae35?auto=format&fit=crop&w=600&q=80',
-        status: 'ready',
+        status: 'synced',
         isPreset: true
       }
     ];
@@ -505,8 +514,9 @@
         apiKey: localStorage.getItem('xmax_api_key') || '',
         environment: localStorage.getItem('xmax_env') || 'china',
         model: localStorage.getItem('xmax_model') || 'x2_1',
-        preset: localStorage.getItem('xmax_preset') || 'resolution1920x1080',
+        preset: localStorage.getItem('xmax_preset') || 'resolution1280x720',
         faceRestoration: localStorage.getItem('xmax_face_restoration') !== 'false',
+        customPrompt: localStorage.getItem('xmax_custom_prompt') || ''
       },
 
       garments: [...PRESET_GARMENTS],
@@ -520,10 +530,11 @@
 
       stageStatus: 'idle',
       client: null,
-      storage: null,
+      storageService: null,
       realtime: null,
-      session: null,
       localStream: null,
+      remoteStream: null,
+      previewMediaStream: null,
       videoView: null,
 
       elapsedSeconds: 0,
@@ -584,10 +595,12 @@
     const modelSelect = document.getElementById('modelSelect');
     const presetSelect = document.getElementById('presetSelect');
     const faceRestorationToggle = document.getElementById('faceRestorationToggle');
+    const customPromptInput = document.getElementById('customPromptInput');
     const reloadSdkBtn = document.getElementById('reloadSdkBtn');
     const logConsole = document.getElementById('logConsole');
     const logCountBadge = document.getElementById('logCountBadge');
     const copyLogsBtn = document.getElementById('copyLogsBtn');
+    const clearLogsBtn = document.getElementById('clearLogsBtn');
 
     // ==================== 4. Toast 提示、诊断日志与本地启动脚本生成 ====================
     function downloadLocalLauncherBat() {
@@ -736,9 +749,10 @@
           if (resolved) {
             state.sdk = resolved;
             state.sdkSource = host;
+            const version = resolved?.VERSION || resolved?.version || 'latest';
             setSdkBadge('ready', 'SDK 已就绪');
-            sdkSourceText.textContent = `已就绪 · ${host}`;
-            addLog(`SDK 加载成功，来源: ${host}`, 'success');
+            sdkSourceText.textContent = `已就绪 (${version}) · ${host}`;
+            addLog(`SDK 加载成功，版本: ${version}，来源: ${host}`, 'success');
             return true;
           }
         } catch (err) {
@@ -774,7 +788,7 @@
         primaryBtnText.textContent = '开始实时试穿';
       }
 
-      cameraToggleText.textContent = state.localStream ? '关闭摄像头' : '开启摄像头';
+      cameraToggleText.textContent = (state.previewMediaStream || state.localStream) ? '关闭摄像头' : '开启摄像头';
     }
 
     function applyVideoDisplayModes() {
@@ -882,17 +896,17 @@
       }));
 
       // 核心修复 1：优先调用官方文档的 createStorageService()，同时做兼容兜底
-      let storage = null;
+      let storageService = null;
       if (typeof client.createStorageService === 'function') {
-        storage = client.createStorageService();
+        storageService = client.createStorageService();
         addLog('已通过 client.createStorageService() 创建存储服务', 'success');
       } else if (typeof client.createStorageManager === 'function') {
-        storage = client.createStorageManager();
+        storageService = client.createStorageManager();
         addLog('已通过兼容方法 createStorageManager() 创建存储服务');
       } else if (client.storageService) {
-        storage = client.storageService;
+        storageService = client.storageService;
       } else if (client.storage) {
-        storage = client.storage;
+        storageService = client.storage;
       }
 
       const realtimeConfig = new RealtimeConfiguration({
@@ -909,22 +923,151 @@
       }
 
       state.client = client;
-      state.storage = storage;
+      state.storageService = storageService;
       state.realtime = realtime;
     }
 
     function resolveSdkCameraOptions() {
       const presetMap = state.sdk?.RealtimeCameraPreset || {};
-      const selectedKey = state.config.preset || 'resolution1920x1080';
+      const selectedKey = state.config.preset || 'resolution1280x720';
+      const fallbackMap = {
+        resolution1920x1080: '1920x1080',
+        resolution1280x720: '1280x720',
+        resolution960x540: '960x540'
+      };
       const preset = presetMap[selectedKey]
+        || presetMap.resolution1280x720
         || presetMap.resolution1920x1080
-        || Object.values(presetMap)[0]
-        || selectedKey;
+        || fallbackMap[selectedKey]
+        || '1280x720';
 
       const positionMap = state.sdk?.CameraPosition || {};
-      const position = positionMap.front || 'front';
+      const position = positionMap.front ?? 'front';
 
       return { preset, position, useMicrophone: false };
+    }
+
+    function buildTryOnPrompt(garment) {
+      const base = (garment?.prompt || DEFAULT_PROMPT).trim();
+      const faceClause = state.config.faceRestoration
+        ? '，严格保持人物面部特征、发型、身材比例和背景不变'
+        : '';
+      const extra = state.config.customPrompt?.trim()
+        ? `，${state.config.customPrompt.trim()}`
+        : '';
+      return `${base}${faceClause}${extra}`;
+    }
+
+    /**
+     * 完整定义：确保服装参考图具备可被 Xmax 云端访问的 URL
+     */
+    async function ensureGarmentReferenceUrl(garment) {
+      if (!garment) throw new Error('未选择有效的服装参考图');
+      if (garment.cloudUrl) {
+        addLog(`复用已同步的云端服装图: ${garment.name}`);
+        return garment.cloudUrl;
+      }
+
+      // 情况 1：外链示例图 (http/https)
+      if (!garment.file && typeof garment.previewUrl === 'string' && /^https?:\/\//i.test(garment.previewUrl)) {
+        garment.cloudUrl = garment.previewUrl;
+        garment.status = 'synced';
+        renderWardrobe();
+        addLog(`使用在线示例服装图: ${garment.name}`);
+        return garment.cloudUrl;
+      }
+
+      // 情况 2：本地 File 或 blob:/data: 图片 -> 通过 storageService.uploadImage 上传
+      if (!state.storageService) {
+        if (state.client && typeof state.client.createStorageService === 'function') {
+          state.storageService = state.client.createStorageService();
+        } else {
+          throw new Error('存储服务未初始化，无法上传本地服装图片');
+        }
+      }
+
+      garment.status = 'uploading';
+      renderWardrobe();
+
+      try {
+        let uploadData = garment.file;
+        let fileName = garment.file?.name || `${garment.name || 'garment'}.jpg`;
+        let contentType = garment.file?.type || 'image/jpeg';
+
+        if (!uploadData && typeof garment.previewUrl === 'string' && /^(blob:|data:)/i.test(garment.previewUrl)) {
+          const resp = await fetch(garment.previewUrl);
+          uploadData = await resp.blob();
+          contentType = uploadData.type || 'image/jpeg';
+        }
+
+        if (!uploadData) {
+          throw new Error('无法读取该服装图片数据，请重新上传');
+        }
+
+        addLog(`正在上传服装「${garment.name}」至 Xmax 云端存储...`);
+        const res = await state.storageService.uploadImage({
+          data: uploadData,
+          fileName,
+          contentType
+        });
+
+        const url = typeof res === 'string'
+          ? res
+          : (res?.url || res?.path || res?.referencePath || res?.downloadUrl || res?.data?.url || res?.data?.path);
+
+        if (!url) {
+          throw new Error(`云端上传成功但未返回有效图片路径: ${JSON.stringify(res)}`);
+        }
+
+        garment.cloudUrl = url;
+        garment.status = 'synced';
+        renderWardrobe();
+        addLog(`服装「${garment.name}」云端同步成功`, 'success');
+        return url;
+      } catch (err) {
+        garment.status = 'idle';
+        renderWardrobe();
+        throw err;
+      }
+    }
+
+    /**
+     * 安全绑定远端生成视频流到舞台
+     */
+    function bindRemoteStreamToStage(remoteStream) {
+      if (!remoteStream) return;
+      const view = ensureDualVideoView();
+      const remoteTrack = remoteStream?.videoTrack || (remoteStream instanceof MediaStream ? remoteStream.getVideoTracks()[0] : null);
+
+      if (view && remoteTrack && ('remoteTrack' in view || typeof view.setRemoteTrack === 'function')) {
+        try {
+          if (typeof view.setRemoteTrack === 'function') {
+            view.setRemoteTrack(remoteTrack);
+          } else {
+            view.remoteTrack = remoteTrack;
+          }
+          remoteFallbackVideo.classList.add('hidden');
+          addLog('已绑定远端生成视频轨道至 DualVideoView', 'success');
+          return;
+        } catch (err) {
+          addLog(`DualVideoView 远端轨道绑定回退: ${err?.message || err}`);
+        }
+      }
+
+      const nativeRemote = resolveNativeMediaStream(remoteStream);
+      if (nativeRemote) {
+        remoteFallbackVideo.srcObject = nativeRemote;
+        remoteFallbackVideo.classList.remove('hidden');
+        remoteFallbackVideo.play().catch(() => {});
+        addLog('已通过原生 video 渲染远端生成画面', 'success');
+      } else if (typeof remoteStream?.play === 'function') {
+        try {
+          remoteStream.play(videoContainer);
+          addLog('已通过 SDK remoteStream.play() 渲染远端画面', 'success');
+        } catch (err) {
+          addLog(`远端流播放提示: ${err?.message || err}`);
+        }
+      }
     }
 
     /**
@@ -977,8 +1120,8 @@
       }
     }
 
-    async function openCameraPreview(useSdkStream = false) {
-      if (state.localStream) return state.localStream;
+    async function openFreePreviewCamera() {
+      if (state.previewMediaStream) return state.previewMediaStream;
 
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
         const msg = formatCameraError(new Error('InsecureContext'));
@@ -987,148 +1130,83 @@
         throw new Error(msg);
       }
 
-      let localStream = null;
       try {
-        if (useSdkStream && state.realtime && typeof state.realtime.createLocalCameraStream === 'function') {
-          const camOpts = resolveSdkCameraOptions();
-          addLog(`调用 realtime.createLocalCameraStream(${JSON.stringify(camOpts)})`);
-          localStream = await state.realtime.createLocalCameraStream(camOpts);
-          addLog('已通过 SDK createLocalCameraStream() 获取高清摄像头流', 'success');
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          audio: false
+        });
+        state.previewMediaStream = stream;
+        const track = stream.getVideoTracks()[0];
+        const settings = track?.getSettings?.();
+        addLog(`本地免费预览摄像头已开启 (${settings?.width || '?'}×${settings?.height || '?'})`, 'success');
 
-          // 核心修复：创建后必须立即启动本地摄像头流
-          if (typeof localStream?.start === 'function') {
-            await localStream.start();
-            addLog('已调用 localStream.start() 启动本地摄像头流', 'success');
-          } else if (typeof state.realtime?.startLocalStream === 'function') {
-            await state.realtime.startLocalStream(localStream);
-            addLog('已调用 localStream.start() 启动本地摄像头流 (via startLocalStream)', 'success');
-          }
-        } else {
-          localStream = await navigator.mediaDevices.getUserMedia({
-            video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-            audio: false
-          });
-          const track = localStream.getVideoTracks()[0];
-          const settings = track?.getSettings?.();
-          addLog(`本地免费预览摄像头已开启 (${settings?.width || '?'}×${settings?.height || '?'})`, 'success');
-        }
+        idlePlaceholder.classList.add('opacity-0', 'pointer-events-none');
+        localFallbackVideo.srcObject = stream;
+        localFallbackVideo.classList.remove('hidden');
+        await localFallbackVideo.play().catch(() => {});
+        syncPipPreview(stream);
+        return stream;
       } catch (err) {
         const friendly = formatCameraError(err);
         addLog(`摄像头打开失败: ${err?.name || 'Error'} - ${err?.message || err}`, 'error');
         showToast(friendly, 'error');
         throw err;
       }
-
-      state.localStream = localStream;
-      idlePlaceholder.classList.add('opacity-0', 'pointer-events-none');
-      syncPipPreview(localStream);
-
-      // 绑定本地画面到 DualVideoView 或原生 fallback video
-      const videoTrack = localStream?.videoTrack || (localStream instanceof MediaStream ? localStream.getVideoTracks()[0] : null);
-      const view = ensureDualVideoView();
-
-      if (view && videoTrack && ('localTrack' in view || typeof view.setLocalTrack === 'function')) {
-        try {
-          if (typeof view.setLocalTrack === 'function') {
-            view.setLocalTrack(videoTrack);
-          } else {
-            view.localTrack = videoTrack;
-          }
-          localFallbackVideo.classList.add('hidden');
-        } catch (err) {
-          addLog(`DualVideoView 本地轨道绑定回退: ${err?.message || err}`);
-        }
-      } else {
-        const ms = resolveNativeMediaStream(localStream);
-        if (ms) {
-          localFallbackVideo.srcObject = ms;
-          localFallbackVideo.classList.remove('hidden');
-          await localFallbackVideo.play().catch(() => {});
-        } else if (typeof localStream?.play === 'function') {
-          try {
-            localStream.play(videoContainer);
-          } catch (err) {
-            addLog(`SDK 本地流播放提示: ${err?.message || err}`);
-          }
-        }
-      }
-
-      return localStream;
     }
 
-    function closeCameraPreview() {
-      if (state.localStream) {
+    function stopFreePreviewCamera() {
+      if (state.previewMediaStream) {
         try {
-          if (typeof state.localStream.stop === 'function') {
-            state.localStream.stop();
-          }
-          if (typeof state.localStream.close === 'function') {
-            state.localStream.close();
-          }
-          if (typeof state.localStream.destroy === 'function') {
-            state.localStream.destroy();
-          }
-          if (state.localStream instanceof MediaStream) {
-            state.localStream.getTracks().forEach(t => t.stop());
-          }
-          if (state.localStream?.videoTrack?.stop) {
-            state.localStream.videoTrack.stop();
-          }
-          if (state.localStream?.mediaStreamTrack?.stop) {
-            state.localStream.mediaStreamTrack.stop();
-          }
+          state.previewMediaStream.getTracks().forEach(t => t.stop());
         } catch {}
-        state.localStream = null;
-      }
-      if (state.videoView && 'localTrack' in state.videoView) {
-        try { state.videoView.localTrack = null; } catch {}
+        state.previewMediaStream = null;
       }
       localFallbackVideo.srcObject = null;
       localFallbackVideo.classList.add('hidden');
+    }
+
+    /**
+     * 统一彻底清理旧的实时试穿资源与免费预览流，防止新旧管理器冲突与 Windows 摄像头占用
+     */
+    async function cleanupRealtimeResources() {
+      const hadActiveCamera = Boolean(state.localStream || state.previewMediaStream);
+
+      if (state.realtime) {
+        try { await state.realtime.stopGeneration?.(); } catch {}
+        try { await state.realtime.disconnect?.(); } catch {}
+        try { await state.realtime.destroy?.(); } catch {}
+      }
+
+      if (state.videoView) {
+        try { state.videoView.remoteTrack = null; } catch {}
+        try { state.videoView.localTrack = null; } catch {}
+      }
+
+      if (state.localStream) {
+        try { await state.localStream.stop?.(); } catch {}
+        try { await state.localStream.close?.(); } catch {}
+        try { await state.localStream.destroy?.(); } catch {}
+        try {
+          const native = resolveNativeMediaStream(state.localStream);
+          native?.getTracks().forEach(t => t.stop());
+        } catch {}
+      }
+
+      stopFreePreviewCamera();
+
       remoteFallbackVideo.srcObject = null;
       remoteFallbackVideo.classList.add('hidden');
       pipVideo.srcObject = null;
       pipContainer.classList.add('hidden');
+
+      state.realtime = null;
+      state.localStream = null;
+      state.remoteStream = null;
+
       idlePlaceholder.classList.remove('opacity-0', 'pointer-events-none');
-    }
 
-    /**
-     * 统一彻底清理旧的实时试穿资源（session / localStream / realtime），防止新旧管理器冲突与 Windows 摄像头占用
-     */
-    async function cleanupRealtimeResources() {
-      const hadActiveStream = Boolean(state.localStream);
-
-      if (state.session) {
-        try {
-          if (typeof state.session.stop === 'function') await state.session.stop();
-          if (typeof state.session.close === 'function') await state.session.close();
-          if (typeof state.session.destroy === 'function') await state.session.destroy();
-        } catch {}
-        state.session = null;
-      }
-
-      if (state.realtime) {
-        try {
-          if (typeof state.realtime.disconnect === 'function') {
-            await state.realtime.disconnect();
-          } else if (typeof state.realtime.stopGeneration === 'function') {
-            await state.realtime.stopGeneration();
-          }
-          if (typeof state.realtime.destroy === 'function') {
-            await state.realtime.destroy();
-          }
-        } catch {}
-        state.realtime = null;
-      }
-
-      if (state.videoView && 'remoteTrack' in state.videoView) {
-        try { state.videoView.remoteTrack = null; } catch {}
-      }
-
-      closeCameraPreview();
-
-      if (hadActiveStream) {
-        addLog('已释放旧摄像头流与实时会话资源，等待硬件句柄释放...');
+      if (hadActiveCamera) {
+        addLog('已释放旧摄像头流与实时会话资源，等待 150ms 释放硬件句柄...');
         await new Promise(r => setTimeout(r, 150));
       }
     }
@@ -1154,36 +1232,60 @@
       setStageStatus('connecting');
       loadingOverlay.classList.remove('hidden');
       loadingTitle.textContent = '正在初始化 Xmax X2.1 实时引擎...';
-      loadingSubtitle.textContent = '正在建立低延迟通道并准备参考服装';
+      loadingSubtitle.textContent = '正在清理旧会话并准备摄像头采集流';
 
       try {
-        // 核心修复 1：每次启动前彻底清理旧的 session、localStream 与 realtime 实例，防止跨实例冲突
+        // 第一步：彻底清理旧实例和本地免费预览流
         await cleanupRealtimeResources();
 
-        // 核心修复 2：创建全新的 realtime 管理器，并由同一个实例创建且启动 localStream
+        // 第二~四步：创建全新的 XmaxClient、storageService 与 realtime 管理器
         ensureXmaxClientAndServices();
 
+        // 第五步：确保 DualVideoView 已挂载
+        const view = ensureDualVideoView();
+
+        // 第六步：使用同一个 state.realtime 创建并立即启动本地摄像头流
         loadingTitle.textContent = '正在开启并启动高清摄像头...';
-        await openCameraPreview(true);
+        const camOpts = resolveSdkCameraOptions();
+        addLog(`调用 realtime.createLocalCameraStream(${JSON.stringify(camOpts)})`);
+        state.localStream = await state.realtime.createLocalCameraStream(camOpts);
+        addLog('已通过 SDK createLocalCameraStream() 获取高清摄像头流', 'success');
 
+        if (typeof state.localStream?.start === 'function') {
+          await state.localStream.start();
+          addLog('已调用 localStream.start() 启动本地摄像头流', 'success');
+        } else if (typeof state.realtime?.startLocalStream === 'function') {
+          await state.realtime.startLocalStream(state.localStream);
+          addLog('已调用 realtime.startLocalStream() 启动本地摄像头流', 'success');
+        }
+
+        idlePlaceholder.classList.add('opacity-0', 'pointer-events-none');
+        if (view && state.localStream?.videoTrack) {
+          try {
+            view.localTrack = state.localStream.videoTrack;
+          } catch (e) {
+            addLog(`本地预览轨道绑定提示: ${e?.message || e}`);
+          }
+        }
+        syncPipPreview(state.localStream);
+
+        // 第七步：获取服装参考图云端 URL
         loadingTitle.textContent = `正在同步服装「${garment.name}」...`;
-        const referenceUrl = await ensureGarmentReferenceUrl(garment);
+        const referencePath = await ensureGarmentReferenceUrl(garment);
 
+        // 第八步：构造 RealtimeContext 并启动实时换装
         loadingTitle.textContent = '正在启动 Xmax X2.1 实时换装...';
         const { RealtimeContext } = state.sdk;
+        const prompt = buildTryOnPrompt(garment);
         const t0 = performance.now();
 
-        const remoteStream = await state.realtime.startGeneration({
+        state.remoteStream = await state.realtime.startGeneration({
           localStream: state.localStream,
-          context: new RealtimeContext({
-            prompt: garment.prompt || DEFAULT_PROMPT,
-            referencePath: referenceUrl
-          }),
-          faceRestoration: state.config.faceRestoration
+          context: new RealtimeContext({ prompt, referencePath })
         });
-        state.session = remoteStream || null;
 
-        bindRemoteStreamToStage(remoteStream);
+        // 第九步：绑定远端生成视频轨道
+        bindRemoteStreamToStage(state.remoteStream);
 
         const elapsed = Math.round(performance.now() - t0);
         addLog(`startGeneration() 启动成功，响应耗时 ${elapsed}ms`, 'success');
@@ -1196,35 +1298,33 @@
         showToast(`实时试穿已启动：${garment.name}`, 'success');
       } catch (err) {
         loadingOverlay.classList.add('hidden');
-        const msg = err?.message || String(err);
-        addLog(`启动失败: ${msg}`, 'error');
-        showToast(`启动失败：${msg}`, 'error');
-        // 启动失败时彻底清理半成品实例，避免下次重试残留冲突
+        const detail = `${err?.name || 'Error'}: ${err?.message || String(err)}`;
+        addLog(`启动失败: ${detail}`, 'error');
+        showToast(`启动失败：${err?.message || String(err)}`, 'error');
         await cleanupRealtimeResources();
         setStageStatus('idle');
       }
     }
 
-    async function hotSwapGarment(garment) {
+    async function switchGarmentWhileLive(garment) {
       if (state.stageStatus !== 'live' || !state.realtime) return;
 
       try {
-        const referenceUrl = await ensureGarmentReferenceUrl(garment);
+        const referencePath = await ensureGarmentReferenceUrl(garment);
         const { RealtimeContext } = state.sdk;
+        const prompt = buildTryOnPrompt(garment);
+        const context = new RealtimeContext({ prompt, referencePath });
         const t0 = performance.now();
 
         addLog(`热换装 -> 「${garment.name}」...`);
-        const remoteStream = await state.realtime.startGeneration({
-          localStream: state.localStream,
-          context: new RealtimeContext({
-            prompt: garment.prompt || DEFAULT_PROMPT,
-            referencePath: referenceUrl
-          }),
-          faceRestoration: state.config.faceRestoration
-        });
-
-        if (remoteStream) {
-          bindRemoteStreamToStage(remoteStream);
+        if (typeof state.realtime.updateContext === 'function') {
+          await state.realtime.updateContext(context);
+        } else {
+          state.remoteStream = await state.realtime.startGeneration({
+            localStream: state.localStream,
+            context
+          });
+          bindRemoteStreamToStage(state.remoteStream);
         }
 
         state.wornGarmentId = garment.id;
@@ -1239,34 +1339,20 @@
       }
     }
 
-    async function stopLiveGeneration(keepCamera = true) {
+    async function stopLiveGeneration(keepCamera = false) {
       stopBillingTimer();
       loadingOverlay.classList.add('hidden');
       state.wornGarmentId = null;
-
-      if (state.realtime) {
+      await cleanupRealtimeResources();
+      if (keepCamera) {
         try {
-          if (typeof state.realtime.disconnect === 'function') {
-            await state.realtime.disconnect();
-          } else if (typeof state.realtime.stopGeneration === 'function') {
-            await state.realtime.stopGeneration();
-          }
-        } catch (e) {
-          addLog(`断开会话提示: ${e?.message || e}`);
+          await openFreePreviewCamera();
+          setStageStatus('preview');
+        } catch {
+          setStageStatus('idle');
         }
-      }
-
-      if (state.videoView && 'remoteTrack' in state.videoView) {
-        try { state.videoView.remoteTrack = null; } catch {}
-      }
-      remoteFallbackVideo.srcObject = null;
-      remoteFallbackVideo.classList.add('hidden');
-
-      if (!keepCamera) {
-        closeCameraPreview();
-        setStageStatus('idle');
       } else {
-        setStageStatus(state.localStream ? 'preview' : 'idle');
+        setStageStatus('idle');
       }
       renderWardrobe();
     }
@@ -1325,7 +1411,7 @@
         } else if (isSelected) {
           badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-champagne text-obsidian text-[9px] font-semibold">已选中</span>';
         } else if (item.cloudUrl) {
-          badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-black/65 text-alabaster/80 text-[9px] backdrop-blur-sm">已就绪</span>';
+          badgeHtml = '<span class="px-2 py-0.5 rounded-full bg-black/65 text-emeraldOk text-[9px] backdrop-blur-sm">已同步云端</span>';
         }
 
         card.innerHTML = `
@@ -1349,7 +1435,7 @@
           state.selectedGarmentId = item.id;
           renderWardrobe();
           if (state.stageStatus === 'live') {
-            hotSwapGarment(item);
+            switchGarmentWhileLive(item);
           }
         });
 
@@ -1372,7 +1458,7 @@
         card.querySelector('input[data-prompt]').addEventListener('change', (e) => {
           item.prompt = e.target.value.trim() || DEFAULT_PROMPT;
           if (state.selectedGarmentId === item.id && state.stageStatus === 'live') {
-            hotSwapGarment(item);
+            switchGarmentWhileLive(item);
           }
         });
 
@@ -1390,11 +1476,19 @@
           state.selectedGarmentId = item.id;
           renderWardrobe();
           if (state.stageStatus === 'live') {
-            hotSwapGarment(item);
+            switchGarmentWhileLive(item);
           }
         });
         demoWardrobeBar.appendChild(thumb);
       });
+
+      // 纯净演示模式悬浮条末尾增加一键退出按钮
+      const exitDemoBtn = document.createElement('button');
+      exitDemoBtn.type = 'button';
+      exitDemoBtn.className = 'px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] text-alabaster shrink-0 transition';
+      exitDemoBtn.textContent = '退出纯净';
+      exitDemoBtn.addEventListener('click', toggleDemoMode);
+      demoWardrobeBar.appendChild(exitDemoBtn);
     }
 
     // ==================== 10. 事件绑定 ====================
@@ -1403,13 +1497,13 @@
         showToast('请先点击「停止生成」结束实时渲染', 'info');
         return;
       }
-      if (state.localStream) {
-        closeCameraPreview();
+      if (state.previewMediaStream || state.localStream) {
+        await cleanupRealtimeResources();
         setStageStatus('idle');
         showToast('已关闭摄像头预览');
       } else {
         try {
-          await openCameraPreview();
+          await openFreePreviewCamera();
           setStageStatus('preview');
           showToast('已开启免费本地预览（不消耗额度）', 'success');
         } catch {}
@@ -1447,7 +1541,7 @@
       state.isPipEnabled = !state.isPipEnabled;
       pipBtn.classList.toggle('text-champagneLight', state.isPipEnabled);
       pipBtn.classList.toggle('text-alabaster/65', !state.isPipEnabled);
-      syncPipPreview(state.localStream);
+      syncPipPreview(state.localStream || state.previewMediaStream);
       showToast(state.isPipEnabled ? '已开启原画画中画对比' : '已关闭原画画中画对比');
     });
 
@@ -1455,12 +1549,20 @@
     bannerDownloadBatBtn.addEventListener('click', downloadLocalLauncherBat);
     configDownloadBatBtn.addEventListener('click', downloadLocalLauncherBat);
 
-    // 复制诊断日志
+    // 复制与清空诊断日志
     copyLogsBtn.addEventListener('click', (e) => {
       e.preventDefault();
       e.stopPropagation();
       copyTextFallback(state.logs.join('\n') || '暂无日志');
       showToast('已复制全部诊断日志到剪贴板', 'success');
+    });
+    clearLogsBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      state.logs = [];
+      state.logCount = 0;
+      logConsole.innerHTML = '';
+      logCountBadge.textContent = '0 条';
     });
 
     // 拍照保存高清 PNG
@@ -1542,6 +1644,7 @@
       modelSelect.value = state.config.model;
       presetSelect.value = state.config.preset;
       faceRestorationToggle.checked = state.config.faceRestoration;
+      customPromptInput.value = state.config.customPrompt;
       if (state.config.apiKey.trim()) {
         configStatusBadge.textContent = state.config.environment === 'global' ? '已配置 · 海外' : '已配置 · 大陆';
         configStatusBadge.className = 'text-[10px] px-2 py-0.5 rounded-full bg-emeraldOk/15 text-emeraldOk';
@@ -1573,6 +1676,10 @@
     faceRestorationToggle.addEventListener('change', () => {
       state.config.faceRestoration = faceRestorationToggle.checked;
       localStorage.setItem('xmax_face_restoration', String(state.config.faceRestoration));
+    });
+    customPromptInput.addEventListener('input', () => {
+      state.config.customPrompt = customPromptInput.value;
+      localStorage.setItem('xmax_custom_prompt', state.config.customPrompt);
     });
     toggleKeyVisBtn.addEventListener('click', () => {
       apiKeyInput.type = apiKeyInput.type === 'password' ? 'text' : 'password';
