@@ -522,6 +522,7 @@
       client: null,
       storage: null,
       realtime: null,
+      session: null,
       localStream: null,
       videoView: null,
 
@@ -894,10 +895,18 @@
         storage = client.storage;
       }
 
-      const realtime = client.createRealtimeManager(new RealtimeConfiguration({
+      const realtimeConfig = new RealtimeConfiguration({
         model: modelEnum,
         isAdaptiveQualityEnabled: true
-      }));
+      });
+      let realtime = null;
+      if (typeof client.createRealtimeManager === 'function') {
+        realtime = client.createRealtimeManager(realtimeConfig);
+      } else if (typeof client.createRealtimeService === 'function') {
+        realtime = client.createRealtimeService(realtimeConfig);
+      } else {
+        throw new Error('当前 SDK 实例缺少 createRealtimeManager / createRealtimeService 方法');
+      }
 
       state.client = client;
       state.storage = storage;
@@ -985,6 +994,15 @@
           addLog(`调用 realtime.createLocalCameraStream(${JSON.stringify(camOpts)})`);
           localStream = await state.realtime.createLocalCameraStream(camOpts);
           addLog('已通过 SDK createLocalCameraStream() 获取高清摄像头流', 'success');
+
+          // 核心修复：创建后必须立即启动本地摄像头流
+          if (typeof localStream?.start === 'function') {
+            await localStream.start();
+            addLog('已调用 localStream.start() 启动本地摄像头流', 'success');
+          } else if (typeof state.realtime?.startLocalStream === 'function') {
+            await state.realtime.startLocalStream(localStream);
+            addLog('已调用 localStream.start() 启动本地摄像头流 (via startLocalStream)', 'success');
+          }
         } else {
           localStream = await navigator.mediaDevices.getUserMedia({
             video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
@@ -1044,6 +1062,12 @@
           if (typeof state.localStream.stop === 'function') {
             state.localStream.stop();
           }
+          if (typeof state.localStream.close === 'function') {
+            state.localStream.close();
+          }
+          if (typeof state.localStream.destroy === 'function') {
+            state.localStream.destroy();
+          }
           if (state.localStream instanceof MediaStream) {
             state.localStream.getTracks().forEach(t => t.stop());
           }
@@ -1068,90 +1092,44 @@
       idlePlaceholder.classList.remove('opacity-0', 'pointer-events-none');
     }
 
-    // ==================== 8. 服装上传 (createStorageService) 与 200ms 热换装 ====================
-    async function ensureGarmentReferenceUrl(garment) {
-      // 已有缓存的云端 URL 或公网 HTTPS 链接，直接复用避免重复上传
-      if (garment.cloudUrl) {
-        return garment.cloudUrl;
-      }
+    /**
+     * 统一彻底清理旧的实时试穿资源（session / localStream / realtime），防止新旧管理器冲突与 Windows 摄像头占用
+     */
+    async function cleanupRealtimeResources() {
+      const hadActiveStream = Boolean(state.localStream);
 
-      if (!state.storage || typeof state.storage.uploadImage !== 'function') {
-        throw new Error('存储服务未就绪：client.createStorageService().uploadImage 不可用');
-      }
-
-      let fileData = garment.file;
-      if (!fileData && garment.previewUrl) {
-        const resp = await fetch(garment.previewUrl);
-        fileData = await resp.blob();
-      }
-      if (!fileData) {
-        throw new Error('当前服装缺少有效的图片文件');
-      }
-
-      garment.status = 'uploading';
-      renderWardrobe();
-
-      const t0 = performance.now();
-      addLog(`正在调用 storage.uploadImage() 上传「${garment.name}」...`);
-
-      const uploaded = await state.storage.uploadImage({
-        data: fileData,
-        fileName: fileData.name || `${garment.id}.png`,
-        contentType: fileData.type || 'image/png'
-      });
-
-      const referenceUrl = typeof uploaded === 'string'
-        ? uploaded
-        : (uploaded?.url || uploaded?.downloadUrl || uploaded?.fileUrl || uploaded?.path);
-
-      if (!referenceUrl) {
-        garment.status = 'idle';
-        renderWardrobe();
-        throw new Error('uploadImage() 成功但未返回有效的图片 URL');
-      }
-
-      garment.cloudUrl = referenceUrl;
-      garment.status = 'ready';
-      renderWardrobe();
-
-      const ms = Math.round(performance.now() - t0);
-      addLog(`服装「${garment.name}」上传成功 (${ms}ms)`, 'success');
-      return referenceUrl;
-    }
-
-    function bindRemoteStreamToStage(remoteStream) {
-      if (!remoteStream) return;
-      const remoteTrack = remoteStream.videoTrack || remoteStream.track || (remoteStream instanceof MediaStream ? remoteStream.getVideoTracks()[0] : null);
-      const view = ensureDualVideoView();
-
-      if (view && remoteTrack && ('remoteTrack' in view || typeof view.setRemoteTrack === 'function')) {
+      if (state.session) {
         try {
-          if (typeof view.setRemoteTrack === 'function') {
-            view.setRemoteTrack(remoteTrack);
-          } else {
-            view.remoteTrack = remoteTrack;
+          if (typeof state.session.stop === 'function') await state.session.stop();
+          if (typeof state.session.close === 'function') await state.session.close();
+          if (typeof state.session.destroy === 'function') await state.session.destroy();
+        } catch {}
+        state.session = null;
+      }
+
+      if (state.realtime) {
+        try {
+          if (typeof state.realtime.disconnect === 'function') {
+            await state.realtime.disconnect();
+          } else if (typeof state.realtime.stopGeneration === 'function') {
+            await state.realtime.stopGeneration();
           }
-          remoteFallbackVideo.classList.add('hidden');
-          localFallbackVideo.classList.add('hidden');
-          return;
-        } catch (err) {
-          addLog(`DualVideoView 远端轨道绑定回退: ${err?.message || err}`);
-        }
+          if (typeof state.realtime.destroy === 'function') {
+            await state.realtime.destroy();
+          }
+        } catch {}
+        state.realtime = null;
       }
 
-      const ms = resolveNativeMediaStream(remoteStream);
-      if (ms) {
-        remoteFallbackVideo.srcObject = ms;
-        remoteFallbackVideo.classList.remove('hidden');
-        localFallbackVideo.classList.add('hidden');
-        remoteFallbackVideo.play().catch(() => {});
-      } else if (typeof remoteStream.play === 'function') {
-        try {
-          remoteStream.play(videoContainer);
-          localFallbackVideo.classList.add('hidden');
-        } catch (err) {
-          addLog(`SDK 远端流播放提示: ${err?.message || err}`);
-        }
+      if (state.videoView && 'remoteTrack' in state.videoView) {
+        try { state.videoView.remoteTrack = null; } catch {}
+      }
+
+      closeCameraPreview();
+
+      if (hadActiveStream) {
+        addLog('已释放旧摄像头流与实时会话资源，等待硬件句柄释放...');
+        await new Promise(r => setTimeout(r, 150));
       }
     }
 
@@ -1179,19 +1157,14 @@
       loadingSubtitle.textContent = '正在建立低延迟通道并准备参考服装';
 
       try {
+        // 核心修复 1：每次启动前彻底清理旧的 session、localStream 与 realtime 实例，防止跨实例冲突
+        await cleanupRealtimeResources();
+
+        // 核心修复 2：创建全新的 realtime 管理器，并由同一个实例创建且启动 localStream
         ensureXmaxClientAndServices();
 
-        // 核心修复 2：调用 SDK createLocalCameraStream 前，先彻底释放原生预览流并等待 150ms，避免 Windows 摄像头冲突
-        if (state.localStream instanceof MediaStream) {
-          addLog('正在释放本地预览摄像头流，准备移交至 Xmax SDK...');
-          closeCameraPreview();
-          await new Promise(r => setTimeout(r, 150));
-        }
-
-        if (!state.localStream) {
-          loadingTitle.textContent = '正在开启高清摄像头...';
-          await openCameraPreview(true);
-        }
+        loadingTitle.textContent = '正在开启并启动高清摄像头...';
+        await openCameraPreview(true);
 
         loadingTitle.textContent = `正在同步服装「${garment.name}」...`;
         const referenceUrl = await ensureGarmentReferenceUrl(garment);
@@ -1208,6 +1181,7 @@
           }),
           faceRestoration: state.config.faceRestoration
         });
+        state.session = remoteStream || null;
 
         bindRemoteStreamToStage(remoteStream);
 
@@ -1225,7 +1199,9 @@
         const msg = err?.message || String(err);
         addLog(`启动失败: ${msg}`, 'error');
         showToast(`启动失败：${msg}`, 'error');
-        setStageStatus(state.localStream ? 'preview' : 'idle');
+        // 启动失败时彻底清理半成品实例，避免下次重试残留冲突
+        await cleanupRealtimeResources();
+        setStageStatus('idle');
       }
     }
 
