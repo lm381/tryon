@@ -420,6 +420,15 @@
                 </label>
               </div>
 
+              <!-- 锁定最高画质 (关闭网络自适应降档) -->
+              <label class="flex items-center justify-between bg-obsidian border border-champagne/30 rounded-xl px-3 py-2 cursor-pointer select-none" title="关闭 SDK 网络自适应降档，强制锁定 L1 最高清晰度档位">
+                <div class="flex flex-col">
+                  <span class="text-[11px] text-champagneLight font-medium">锁定最高画质 (关闭自动降档)</span>
+                  <span class="text-[10px] text-alabaster/45">强制保持 L1 档位，显著减少服装纹理模糊</span>
+                </div>
+                <input id="lockHighQualityToggle" type="checkbox" checked class="accent-[#D4AF37] w-4 h-4 cursor-pointer shrink-0" />
+              </label>
+
               <!-- 自定义补充提示词 -->
               <div class="flex flex-col gap-1">
                 <label for="customPromptInput" class="text-[11px] text-alabaster/70">自定义补充提示词（可选）</label>
@@ -470,7 +479,7 @@
      * 3. 同一 realtime 实例创建并启动 localStream -> startGeneration -> 热换装 updateContext
      */
 
-    const DEFAULT_PROMPT = '将视频中人物身上穿的衣服实时替换为参考图中的服装，保持自然贴合的垂坠感与真实光影';
+    const DEFAULT_PROMPT = '将视频中人物身上穿的衣服高清晰度实时替换为参考图中的服装，清晰锐利地还原面料材质、织物纹理、领口与边缘细节，保持自然贴合的垂坠感与真实光影';
 
     // ==================== 1. 预置 3 套高定示例服装 ====================
     const PRESET_GARMENTS = [
@@ -514,8 +523,9 @@
         apiKey: localStorage.getItem('xmax_api_key') || '',
         environment: localStorage.getItem('xmax_env') || 'china',
         model: localStorage.getItem('xmax_model') || 'x2_1',
-        preset: localStorage.getItem('xmax_preset') || 'resolution1280x720',
+        preset: localStorage.getItem('xmax_preset') || 'resolution1920x1080',
         faceRestoration: localStorage.getItem('xmax_face_restoration') !== 'false',
+        lockHighQuality: localStorage.getItem('xmax_lock_high_quality') !== 'false',
         customPrompt: localStorage.getItem('xmax_custom_prompt') || ''
       },
 
@@ -595,6 +605,7 @@
     const modelSelect = document.getElementById('modelSelect');
     const presetSelect = document.getElementById('presetSelect');
     const faceRestorationToggle = document.getElementById('faceRestorationToggle');
+    const lockHighQualityToggle = document.getElementById('lockHighQualityToggle');
     const customPromptInput = document.getElementById('customPromptInput');
     const reloadSdkBtn = document.getElementById('reloadSdkBtn');
     const logConsole = document.getElementById('logConsole');
@@ -909,10 +920,12 @@
         storageService = client.storage;
       }
 
+      const isAdaptiveQualityEnabled = !state.config.lockHighQuality;
       const realtimeConfig = new RealtimeConfiguration({
         model: modelEnum,
-        isAdaptiveQualityEnabled: true
+        isAdaptiveQualityEnabled
       });
+      addLog(`实时渲染配置: 模型=${modelEnum}, 自动降档=${isAdaptiveQualityEnabled ? '开启' : '关闭(锁定L1最高画质)'}`, 'success');
       let realtime = null;
       if (typeof client.createRealtimeManager === 'function') {
         realtime = client.createRealtimeManager(realtimeConfig);
@@ -929,17 +942,17 @@
 
     function resolveSdkCameraOptions() {
       const presetMap = state.sdk?.RealtimeCameraPreset || {};
-      const selectedKey = state.config.preset || 'resolution1280x720';
+      const selectedKey = state.config.preset || 'resolution1920x1080';
       const fallbackMap = {
         resolution1920x1080: '1920x1080',
         resolution1280x720: '1280x720',
         resolution960x540: '960x540'
       };
       const preset = presetMap[selectedKey]
-        || presetMap.resolution1280x720
         || presetMap.resolution1920x1080
+        || presetMap.resolution1280x720
         || fallbackMap[selectedKey]
-        || '1280x720';
+        || '1920x1080';
 
       const positionMap = state.sdk?.CameraPosition || {};
       const position = positionMap.front ?? 'front';
@@ -1132,7 +1145,7 @@
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          video: { width: { ideal: 1920 }, height: { ideal: 1080 }, facingMode: 'user' },
           audio: false
         });
         state.previewMediaStream = stream;
@@ -1644,6 +1657,7 @@
       modelSelect.value = state.config.model;
       presetSelect.value = state.config.preset;
       faceRestorationToggle.checked = state.config.faceRestoration;
+      lockHighQualityToggle.checked = state.config.lockHighQuality;
       customPromptInput.value = state.config.customPrompt;
       if (state.config.apiKey.trim()) {
         configStatusBadge.textContent = state.config.environment === 'global' ? '已配置 · 海外' : '已配置 · 大陆';
@@ -1676,6 +1690,11 @@
     faceRestorationToggle.addEventListener('change', () => {
       state.config.faceRestoration = faceRestorationToggle.checked;
       localStorage.setItem('xmax_face_restoration', String(state.config.faceRestoration));
+    });
+    lockHighQualityToggle.addEventListener('change', () => {
+      state.config.lockHighQuality = lockHighQualityToggle.checked;
+      localStorage.setItem('xmax_lock_high_quality', String(state.config.lockHighQuality));
+      showToast(state.config.lockHighQuality ? '已开启最高画质锁定（下次启动生效）' : '已开启网络自适应降档（下次启动生效）');
     });
     customPromptInput.addEventListener('input', () => {
       state.config.customPrompt = customPromptInput.value;
